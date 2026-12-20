@@ -1,0 +1,12 @@
+[package]
+name = "wm-doc"
+description = "DOCX / XLSX / 文本抽取"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+wm-core.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate"] }
+roxmltree = "0.20"

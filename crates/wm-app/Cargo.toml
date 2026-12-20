@@ -1,0 +1,18 @@
+[package]
+name = "wm-app"
+description = "用例编排、会话状态与事件总线"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+wm-core.workspace = true
+wm-gcode.workspace = true
+wm-machine.workspace = true
+wm-storage.workspace = true
+wm-layout.workspace = true
+wm-font.workspace = true
+wm-render.workspace = true
+tokio.workspace = true
+tracing.workspace = true

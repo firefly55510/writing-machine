@@ -1,0 +1,26 @@
+[package]
+name = "wm-cli"
+description = "writing-machine 命令行（二进制 wm）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "wm"
+path = "src/main.rs"
+
+[features]
+default = []
+# 真实串口下发（`wm send`）：启用 wm-machine 的 serial 传输
+serial = ["wm-machine/serial"]
+
+[dependencies]
+wm-core.workspace = true
+wm-app.workspace = true
+wm-machine.workspace = true
+wm-storage.workspace = true
+wm-font.workspace = true
+wm-gcode.workspace = true
+wm-layout.workspace = true
+tokio.workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "wm-vector"
+description = "SVG / DXF / PDF 导入"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+wm-core.workspace = true
+wm-geometry.workspace = true
+usvg = "0.45"

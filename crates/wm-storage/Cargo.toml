@@ -1,0 +1,13 @@
+[package]
+name = "wm-storage"
+description = "配置、JSON 持久化与旧数据迁移"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+wm-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

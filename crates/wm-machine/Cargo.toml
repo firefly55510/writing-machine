@@ -1,0 +1,24 @@
+[package]
+name = "wm-machine"
+description = "串口传输、固件驱动状态机、作业流式下发与事件"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+wm-core.workspace = true
+wm-gcode.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[features]
+default = []
+# 真实串口支持（跨平台）。关闭时仅内存仿真传输可用。
+serial = ["dep:tokio-serial"]
+
+[dependencies.tokio-serial]
+version = "5"
+optional = true

@@ -1,0 +1,10 @@
+[package]
+name = "wm-geometry"
+description = "2D 路径与几何运算（替代原 n_pkg）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+wm-core.workspace = true

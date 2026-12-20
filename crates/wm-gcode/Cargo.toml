@@ -1,0 +1,11 @@
+[package]
+name = "wm-gcode"
+description = "Toolpath 规划与固件方言（Grbl/Marlin/EBB/KAT）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+wm-core.workspace = true
+serde.workspace = true

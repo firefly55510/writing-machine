@@ -1,0 +1,20 @@
+[package]
+name = "wm-layout"
+description = "排版、分页与模板 → Artwork"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+wm-core.workspace = true
+wm-geometry.workspace = true
+wm-font.workspace = true
+wm-doc.workspace = true
+wm-raster.workspace = true
+wm-vector.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }

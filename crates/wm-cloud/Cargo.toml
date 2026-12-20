@@ -1,0 +1,14 @@
+[package]
+name = "wm-cloud"
+description = "可选云端能力（feature = cloud，默认关闭）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+cloud = []
+
+[dependencies]
+wm-core.workspace = true

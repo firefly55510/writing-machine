@@ -1,0 +1,12 @@
+[package]
+name = "wm-raster"
+description = "位图预处理与矢量化（替代 OpenCV/potrace 相关处理）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+wm-core.workspace = true
+wm-geometry.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp"] }

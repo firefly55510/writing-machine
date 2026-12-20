@@ -1,0 +1,12 @@
+[package]
+name = "wm-font"
+description = ".gfont 字库解析、字形轮廓与字库管理"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+wm-core.workspace = true
+wm-geometry.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate"] }

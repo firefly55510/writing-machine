@@ -1,0 +1,19 @@
+[package]
+name = "wm-gui"
+description = "eframe/egui 桌面应用"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+wm-core.workspace = true
+wm-app.workspace = true
+wm-render.workspace = true
+wm-machine.workspace = true
+wm-storage.workspace = true
+wm-layout.workspace = true
+wm-font.workspace = true
+tokio.workspace = true
+eframe = "0.31"
+egui = "0.31"
