@@ -41,7 +41,10 @@ impl LayoutService {
 
     /// 以共享字库构造（零拷贝）。
     pub fn from_arc(fonts: Arc<FontLibrary>) -> Self {
-        Self { fonts, font_name: None }
+        Self {
+            fonts,
+            font_name: None,
+        }
     }
 
     pub fn with_font_name(mut self, name: impl Into<String>) -> Self {
@@ -63,7 +66,7 @@ impl LayoutService {
                         .as_ref()
                         .and_then(|p| p.file_stem())
                         .and_then(|s| s.to_str())
-                        .map_or(false, |stem| stem == key)
+                        .is_some_and(|stem| stem == key)
                 })
             })
             .or_else(|| fonts.iter().find(|f| f.name == key))
@@ -71,7 +74,8 @@ impl LayoutService {
     }
 
     fn require_font(&self) -> Result<&Gfont> {
-        self.resolve_font().ok_or_else(|| Error::InvalidData("未加载任何字库".into()))
+        self.resolve_font()
+            .ok_or_else(|| Error::InvalidData("未加载任何字库".into()))
     }
 
     fn layout_font_text(&self, text: &str, params: &TextParams) -> Result<Artwork> {
@@ -87,8 +91,9 @@ impl LayoutService {
             SourceInput::Text(text) => Ok(text.clone()),
             SourceInput::File(path) => {
                 let bytes = std::fs::read(path)?;
-                String::from_utf8(bytes)
-                    .map_err(|_| Error::InvalidData(format!("文件不是 UTF-8 文本: {}", path.display())))
+                String::from_utf8(bytes).map_err(|_| {
+                    Error::InvalidData(format!("文件不是 UTF-8 文本: {}", path.display()))
+                })
             }
             SourceInput::Bytes { data, .. } => Ok(String::from_utf8_lossy(data).into_owned()),
         }
@@ -99,14 +104,21 @@ impl LayoutService {
         match input {
             SourceInput::Text(text) => Ok((None, text.as_bytes().to_vec())),
             SourceInput::File(path) => {
-                let name = path.file_name().and_then(|s| s.to_str()).map(str::to_string);
+                let name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_string);
                 Ok((name, std::fs::read(path)?))
             }
             SourceInput::Bytes { name, data } => Ok((name.clone(), data.clone())),
         }
     }
 
-    fn layout_table_input(&self, input: &SourceInput, params: &wm_core::TableParams) -> Result<Artwork> {
+    fn layout_table_input(
+        &self,
+        input: &SourceInput,
+        params: &wm_core::TableParams,
+    ) -> Result<Artwork> {
         let font = self.require_font()?;
         let (name, bytes) = Self::bytes_of(input)?;
         let name_ref = name.as_deref().unwrap_or("");
@@ -124,7 +136,11 @@ impl LayoutService {
                     if !sheet.col_widths.is_empty() {
                         // Excel 列宽（字符单位）→ 像素（chars×7+5）→ mm（96dpi）
                         data.col_widths = Some(
-                            sheet.col_widths.iter().map(|&c| (c * 7.0 + 5.0) * 25.4 / 96.0).collect(),
+                            sheet
+                                .col_widths
+                                .iter()
+                                .map(|&c| (c * 7.0 + 5.0) * 25.4 / 96.0)
+                                .collect(),
                         );
                     }
                     if !sheet.row_heights.is_empty() {
@@ -190,9 +206,9 @@ impl LayoutEngine for LayoutService {
                 SourceInput::Bytes { name, data } => {
                     wm_vector::import_bytes(name.as_deref().unwrap_or("input"), data, p)
                 }
-                SourceInput::Text(_) => {
-                    Err(Error::InvalidData("矢量导入需要文件路径或带文件名的字节".into()))
-                }
+                SourceInput::Text(_) => Err(Error::InvalidData(
+                    "矢量导入需要文件路径或带文件名的字节".into(),
+                )),
             },
         }
     }
@@ -201,20 +217,50 @@ impl LayoutEngine for LayoutService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wm_core::{Align, AppSettings, EdgeParams, GridParams, ImageMode, ImageParams, LinesParams, MachineProfile, PageTemplate, TableParams};
+    use wm_core::{
+        Align, AppSettings, EdgeParams, GridParams, ImageMode, ImageParams, LinesParams,
+        MachineProfile, PageTemplate, TableParams,
+    };
     use wm_font::{Gfont, Glyph};
 
     fn font() -> Gfont {
-        let square = |c: char| Glyph::from_raw(c, &[0.0f32, -10.0, 10.0, -10.0, 10.0, 0.0, 0.0, 0.0, 0.0, -10.0], &[0, 1, 1, 1, 1]);
-        Gfont::from_glyphs("demo", "演示", 100, vec![square('中'), square('文'), square('甲'), square('乙')])
+        let square = |c: char| {
+            Glyph::from_raw(
+                c,
+                &[0.0f32, -10.0, 10.0, -10.0, 10.0, 0.0, 0.0, 0.0, 0.0, -10.0],
+                &[0, 1, 1, 1, 1],
+            )
+        };
+        Gfont::from_glyphs(
+            "demo",
+            "演示",
+            100,
+            vec![square('中'), square('文'), square('甲'), square('乙')],
+        )
     }
 
     fn page() -> PageTemplate {
-        PageTemplate { width: 100.0, height: 100.0, left: 5.0, right: 5.0, top: 5.0, bottom: 5.0, rotation: 0.0 }
+        PageTemplate {
+            width: 100.0,
+            height: 100.0,
+            left: 5.0,
+            right: 5.0,
+            top: 5.0,
+            bottom: 5.0,
+            rotation: 0.0,
+        }
     }
 
     fn text_params() -> TextParams {
-        TextParams { page: page(), font_size: 100.0, line_height: 1.0, letter_spacing: 0.0, align: Align::Left, first_line_indent: 0.0, hanging_indent: 0.0 }
+        TextParams {
+            page: page(),
+            font_size: 100.0,
+            line_height: 1.0,
+            letter_spacing: 0.0,
+            align: Align::Left,
+            first_line_indent: 0.0,
+            hanging_indent: 0.0,
+        }
     }
 
     fn ctx() -> (AppSettings, MachineProfile) {
@@ -225,26 +271,66 @@ mod tests {
     fn service_dispatches_all_variants() {
         let service = LayoutService::new(FontLibrary::new(vec![font()]));
         let (settings, profile) = ctx();
-        let ctx = ProcessContext { settings: &settings, profile: &profile };
+        let ctx = ProcessContext {
+            settings: &settings,
+            profile: &profile,
+        };
 
         for p in [
             LayoutParams::Text(text_params()),
             LayoutParams::FontText(text_params()),
-            LayoutParams::Grid(GridParams { page: page(), ..Default::default() }),
-            LayoutParams::Table(TableParams { page: page(), ..Default::default() }),
-            LayoutParams::Image(ImageParams { page: page(), mode: ImageMode::Edge(EdgeParams::default()), ..Default::default() }),
+            LayoutParams::Grid(GridParams {
+                page: page(),
+                ..Default::default()
+            }),
+            LayoutParams::Table(TableParams {
+                page: page(),
+                ..Default::default()
+            }),
+            LayoutParams::Image(ImageParams {
+                page: page(),
+                mode: ImageMode::Edge(EdgeParams::default()),
+                ..Default::default()
+            }),
             LayoutParams::Vector(Default::default()),
         ] {
             assert!(service.supports(&p));
         }
 
-        let art = service.layout(&SourceInput::Text("中文".into()), &LayoutParams::Text(text_params()), &ctx).unwrap();
+        let art = service
+            .layout(
+                &SourceInput::Text("中文".into()),
+                &LayoutParams::Text(text_params()),
+                &ctx,
+            )
+            .unwrap();
         assert_eq!(art.stroke_count(), 2);
 
-        let grid = service.layout(&SourceInput::Text("中文".into()), &LayoutParams::Grid(GridParams { page: page(), rows: 2, cols: 2, ..Default::default() }), &ctx).unwrap();
+        let grid = service
+            .layout(
+                &SourceInput::Text("中文".into()),
+                &LayoutParams::Grid(GridParams {
+                    page: page(),
+                    rows: 2,
+                    cols: 2,
+                    ..Default::default()
+                }),
+                &ctx,
+            )
+            .unwrap();
         assert_eq!(grid.stroke_count(), 2);
 
-        let table = service.layout(&SourceInput::Text("中\t文\n甲\t乙".into()), &LayoutParams::Table(TableParams { page: page(), draw_grid: false, ..Default::default() }), &ctx).unwrap();
+        let table = service
+            .layout(
+                &SourceInput::Text("中\t文\n甲\t乙".into()),
+                &LayoutParams::Table(TableParams {
+                    page: page(),
+                    draw_grid: false,
+                    ..Default::default()
+                }),
+                &ctx,
+            )
+            .unwrap();
         assert_eq!(table.stroke_count(), 4);
     }
 
@@ -252,37 +338,74 @@ mod tests {
     fn image_and_vector_dispatch_from_bytes() {
         let service = LayoutService::new(FontLibrary::new(vec![font()]));
         let (settings, profile) = ctx();
-        let ctx = ProcessContext { settings: &settings, profile: &profile };
+        let ctx = ProcessContext {
+            settings: &settings,
+            profile: &profile,
+        };
         // 10x10 黑块 PNG
         let img = image::GrayImage::from_pixel(10, 10, image::Luma([0u8]));
         let mut buf = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::ImageLuma8(img).write_to(&mut buf, image::ImageFormat::Png).unwrap();
+        image::DynamicImage::ImageLuma8(img)
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .unwrap();
         let png = buf.into_inner();
-        let art = service.layout(
-            &SourceInput::Bytes { name: Some("a.png".into()), data: png },
-            &LayoutParams::Image(ImageParams { page: page(), mode: ImageMode::Lines(LinesParams::default()), ..Default::default() }),
-            &ctx,
-        ).unwrap();
+        let art = service
+            .layout(
+                &SourceInput::Bytes {
+                    name: Some("a.png".into()),
+                    data: png,
+                },
+                &LayoutParams::Image(ImageParams {
+                    page: page(),
+                    mode: ImageMode::Lines(LinesParams::default()),
+                    ..Default::default()
+                }),
+                &ctx,
+            )
+            .unwrap();
         assert!(art.stroke_count() > 0);
 
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm"><path d="M0 0 L10 0 L10 10 L0 10 Z"/></svg>"#;
-        let art2 = service.layout(
-            &SourceInput::Bytes { name: Some("a.svg".into()), data: svg.to_vec() },
-            &LayoutParams::Vector(Default::default()),
-            &ctx,
-        ).unwrap();
+        let art2 = service
+            .layout(
+                &SourceInput::Bytes {
+                    name: Some("a.svg".into()),
+                    data: svg.to_vec(),
+                },
+                &LayoutParams::Vector(Default::default()),
+                &ctx,
+            )
+            .unwrap();
         assert_eq!(art2.stroke_count(), 1);
     }
 
     #[test]
     fn resolve_font_prefers_title_over_shared_software_name() {
-        let small = { let mut f = font(); f.title = "小的".into(); f.glyphs = vec![f.glyphs[0].clone()]; f };
-        let big = { let mut f = font(); f.title = "大的".into(); f };
+        let small = {
+            let mut f = font();
+            f.title = "小的".into();
+            f.glyphs = vec![f.glyphs[0].clone()];
+            f
+        };
+        let big = {
+            let mut f = font();
+            f.title = "大的".into();
+            f
+        };
         let mut service = LayoutService::new(FontLibrary::new(vec![small, big]));
         service.font_name = Some("大的".into());
         let (settings, profile) = ctx();
-        let ctx = ProcessContext { settings: &settings, profile: &profile };
-        let art = service.layout(&SourceInput::Text("文".into()), &LayoutParams::Text(text_params()), &ctx).unwrap();
+        let ctx = ProcessContext {
+            settings: &settings,
+            profile: &profile,
+        };
+        let art = service
+            .layout(
+                &SourceInput::Text("文".into()),
+                &LayoutParams::Text(text_params()),
+                &ctx,
+            )
+            .unwrap();
         assert_eq!(art.stroke_count(), 1);
     }
 
@@ -290,8 +413,17 @@ mod tests {
     fn service_without_fonts_errors() {
         let service = LayoutService::default();
         let (settings, profile) = ctx();
-        let ctx = ProcessContext { settings: &settings, profile: &profile };
-        let err = service.layout(&SourceInput::Text("中".into()), &LayoutParams::Text(text_params()), &ctx).unwrap_err();
+        let ctx = ProcessContext {
+            settings: &settings,
+            profile: &profile,
+        };
+        let err = service
+            .layout(
+                &SourceInput::Text("中".into()),
+                &LayoutParams::Text(text_params()),
+                &ctx,
+            )
+            .unwrap_err();
         assert!(err.to_string().contains("未加载"));
     }
 
@@ -303,8 +435,17 @@ mod tests {
         std::fs::write(&path, "中文").unwrap();
         let service = LayoutService::new(FontLibrary::new(vec![font()]));
         let (settings, profile) = ctx();
-        let ctx = ProcessContext { settings: &settings, profile: &profile };
-        let art = service.layout(&SourceInput::File(path), &LayoutParams::Text(text_params()), &ctx).unwrap();
+        let ctx = ProcessContext {
+            settings: &settings,
+            profile: &profile,
+        };
+        let art = service
+            .layout(
+                &SourceInput::File(path),
+                &LayoutParams::Text(text_params()),
+                &ctx,
+            )
+            .unwrap();
         assert_eq!(art.stroke_count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }

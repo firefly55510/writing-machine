@@ -8,7 +8,8 @@ const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main
 
 /// 读取 `w:` 命名空间属性（兼容无命名空间写法）。
 fn w_attr<'a>(node: roxmltree::Node<'a, 'a>, name: &str) -> Option<&'a str> {
-    node.attribute((W_NS, name)).or_else(|| node.attribute(name))
+    node.attribute((W_NS, name))
+        .or_else(|| node.attribute(name))
 }
 
 /// 一个段落：文本 + 是否红字（首 run 颜色 `FF0000`）。
@@ -95,7 +96,11 @@ pub fn extract_docx(bytes: &[u8]) -> Result<crate::ExtractedDoc> {
             _ => {}
         }
     }
-    Ok(crate::ExtractedDoc { paragraphs, tables, sheets: Vec::new() })
+    Ok(crate::ExtractedDoc {
+        paragraphs,
+        tables,
+        sheets: Vec::new(),
+    })
 }
 
 fn parse_paragraph(node: roxmltree::Node) -> Paragraph {
@@ -124,7 +129,10 @@ fn parse_table(node: roxmltree::Node) -> DocTable {
     for tr in node.children().filter(|n| n.has_tag_name("tr")) {
         let mut cells = Vec::new();
         for tc in tr.children().filter(|n| n.has_tag_name("tc")) {
-            let mut cell = TableCell { grid_span: 1, ..Default::default() };
+            let mut cell = TableCell {
+                grid_span: 1,
+                ..Default::default()
+            };
             if let Some(tcpr) = tc.children().find(|n| n.has_tag_name("tcPr")) {
                 if let Some(gs) = tcpr.children().find(|n| n.has_tag_name("gridSpan")) {
                     cell.grid_span = w_attr(gs, "val").and_then(|v| v.parse().ok()).unwrap_or(1);

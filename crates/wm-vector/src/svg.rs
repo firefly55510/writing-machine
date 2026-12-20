@@ -65,7 +65,10 @@ fn walk(group: &usvg::Group, out: &mut Vec<Polyline>) {
                     match seg {
                         usvg::tiny_skia_path::PathSegment::MoveTo(pt) => {
                             if current.len() >= 2 {
-                                out.push(Polyline { points: std::mem::take(&mut current), closed });
+                                out.push(Polyline {
+                                    points: std::mem::take(&mut current),
+                                    closed,
+                                });
                             }
                             current.clear();
                             closed = false;
@@ -100,7 +103,10 @@ fn walk(group: &usvg::Group, out: &mut Vec<Polyline>) {
                     }
                 }
                 if current.len() >= 2 {
-                    out.push(Polyline { points: current, closed });
+                    out.push(Polyline {
+                        points: current,
+                        closed,
+                    });
                 }
             }
             // 文本已由 usvg 转为路径（依赖系统字体）；位图节点忽略。
@@ -124,7 +130,8 @@ fn flatten_quad(a: Point, c: Point, b: Point, out: &mut Vec<Point>) {
 }
 
 fn flatten_cubic(a: Point, c1: Point, c2: Point, b: Point, out: &mut Vec<Point>) {
-    let dev = wm_geometry::distance_to_segment(c1, a, b).max(wm_geometry::distance_to_segment(c2, a, b));
+    let dev =
+        wm_geometry::distance_to_segment(c1, a, b).max(wm_geometry::distance_to_segment(c2, a, b));
     if dev <= FLATTEN_TOL * PX_TO_MM || out.len() > 4096 {
         out.push(b);
         return;
@@ -158,7 +165,11 @@ mod tests {
         assert!(lines.iter().any(|l| l.closed), "矩形应为闭合轮廓");
         assert!(lines.iter().any(|l| !l.closed && l.points.len() == 2));
         // 100px @96dpi ≈ 26.46mm
-        let max_x = lines.iter().flat_map(|l| l.points.iter()).map(|p| p.x).fold(0.0f64, f64::max);
+        let max_x = lines
+            .iter()
+            .flat_map(|l| l.points.iter())
+            .map(|p| p.x)
+            .fold(0.0f64, f64::max);
         assert!((max_x - 100.0 * PX_TO_MM).abs() < 0.01);
     }
 

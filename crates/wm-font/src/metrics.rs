@@ -59,7 +59,11 @@ pub fn place_glyph(glyph: &Glyph, pen: Point, scale: f64) -> PlacedGlyph {
         .outlines
         .iter()
         .map(|line| Polyline {
-            points: line.points.iter().map(|p| Point::new(p.x * scale, p.y * scale)).collect(),
+            points: line
+                .points
+                .iter()
+                .map(|p| Point::new(p.x * scale, p.y * scale))
+                .collect(),
             closed: line.closed,
         })
         .collect();
@@ -67,7 +71,11 @@ pub fn place_glyph(glyph: &Glyph, pen: Point, scale: f64) -> PlacedGlyph {
     let outlines: Vec<Polyline> = local
         .iter()
         .map(|line| Polyline {
-            points: line.points.iter().map(|p| Point::new(pen.x + p.x, pen.y + p.y)).collect(),
+            points: line
+                .points
+                .iter()
+                .map(|p| Point::new(pen.x + p.x, pen.y + p.y))
+                .collect(),
             closed: line.closed,
         })
         .collect();

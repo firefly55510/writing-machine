@@ -4129,7 +4129,6 @@ name = "wm-app"
 version = "0.1.0"
 dependencies = [
  "tokio",
- "tracing",
  "wm-core",
  "wm-font",
  "wm-gcode",
@@ -4156,16 +4155,12 @@ dependencies = [
 [[package]]
 name = "wm-cloud"
 version = "0.1.0"
-dependencies = [
- "wm-core",
-]
 
 [[package]]
 name = "wm-core"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -4211,11 +4206,6 @@ dependencies = [
  "tokio",
  "wm-app",
  "wm-core",
- "wm-font",
- "wm-layout",
- "wm-machine",
- "wm-render",
- "wm-storage",
 ]
 
 [[package]]
@@ -4241,7 +4231,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-serial",
- "tracing",
  "wm-core",
  "wm-gcode",
 ]
@@ -4262,7 +4251,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tiny-skia",
  "wm-core",
- "wm-geometry",
 ]
 
 [[package]]

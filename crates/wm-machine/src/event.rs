@@ -15,7 +15,10 @@ pub enum JobOutcome {
 /// 机器/协议事件（替代原 `FirmwareEvent*` 与命令日志事件）。
 #[derive(Debug, Clone, PartialEq)]
 pub enum MachineEvent {
-    Connected { firmware: Firmware, version: Option<String> },
+    Connected {
+        firmware: Firmware,
+        version: Option<String>,
+    },
     Disconnected,
     /// 发往设备的原始行（命令控制台显示为 `>>> ...`）。
     CommandSent(String),
@@ -24,9 +27,15 @@ pub enum MachineEvent {
     Ok,
     Error(String),
     Resend(u32),
-    Status { state: String, position: Option<Point> },
+    Status {
+        state: String,
+        position: Option<Point>,
+    },
     Info(String),
-    Progress { sent: usize, total: usize },
+    Progress {
+        sent: usize,
+        total: usize,
+    },
     JobFinished(JobOutcome),
 }
 

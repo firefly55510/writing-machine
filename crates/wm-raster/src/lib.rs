@@ -41,7 +41,10 @@ pub fn vectorize_px(bmp: &Bitmap, mode: &ImageMode) -> Vec<Polyline> {
                 let sk = thinning::skeletonize(&mask, bmp.width, bmp.height);
                 trace::trace_skeleton(&sk, bmp.width, bmp.height)
                     .into_iter()
-                    .map(|pts| Polyline { points: simplify(&pts, CONTOUR_TOLERANCE), closed: false })
+                    .map(|pts| Polyline {
+                        points: simplify(&pts, CONTOUR_TOLERANCE),
+                        closed: false,
+                    })
                     .filter(|l| l.points.len() >= 2)
                     .collect()
             } else {
@@ -62,7 +65,10 @@ pub fn vectorize_px(bmp: &Bitmap, mode: &ImageMode) -> Vec<Polyline> {
                     for _ in 0..iterations {
                         pts = smooth(&pts, 3);
                     }
-                    Polyline { points: simplify(&pts, f64::from(p.simplify)), closed: false }
+                    Polyline {
+                        points: simplify(&pts, f64::from(p.simplify)),
+                        closed: false,
+                    }
                 })
                 .filter(|l| l.points.len() >= 2)
                 .collect()
@@ -75,9 +81,17 @@ pub fn vectorize_px(bmp: &Bitmap, mode: &ImageMode) -> Vec<Polyline> {
                 return cs;
             }
             let filled = fill_polylines_evenodd(&cs, bmp.width, bmp.height);
-            let step = (PX_PER_MM / f64::from(p.tool_size).max(0.1)).round().max(1.0) as usize;
+            let step = (PX_PER_MM / f64::from(p.tool_size).max(0.1))
+                .round()
+                .max(1.0) as usize;
             let mut out = cs;
-            out.extend(scanlines(&filled, bmp.width, bmp.height, step, p.scan_mode == ScanMode::Vertical));
+            out.extend(scanlines(
+                &filled,
+                bmp.width,
+                bmp.height,
+                step,
+                p.scan_mode == ScanMode::Vertical,
+            ));
             out
         }
     }
@@ -96,17 +110,31 @@ mod tests {
     fn png_bytes(w: u32, h: u32, f: impl Fn(u32, u32) -> u8) -> Vec<u8> {
         let img = image::GrayImage::from_fn(w, h, |x, y| image::Luma([f(x, y)]));
         let mut bytes = Vec::new();
-        img.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
         bytes
     }
 
     fn params(mode: ImageMode) -> ImageParams {
-        ImageParams { page: PageTemplate::default(), max_size: 4000, mode }
+        ImageParams {
+            page: PageTemplate::default(),
+            max_size: 4000,
+            mode,
+        }
     }
 
     #[test]
     fn edge_mode_produces_closed_contour_inside_page() {
-        let bytes = png_bytes(60, 60, |x, y| if (15..45).contains(&x) && (15..45).contains(&y) { 0 } else { 255 });
+        let bytes = png_bytes(60, 60, |x, y| {
+            if (15..45).contains(&x) && (15..45).contains(&y) {
+                0
+            } else {
+                255
+            }
+        });
         let art = vectorize(&bytes, &params(ImageMode::Edge(EdgeParams::default()))).unwrap();
         assert_eq!(art.pages.len(), 1);
         assert!(!art.pages[0].strokes.is_empty());
@@ -122,8 +150,18 @@ mod tests {
 
     #[test]
     fn thinning_mode_single_line() {
-        let bytes = png_bytes(40, 40, |x, y| if (18..22).contains(&x) && (5..35).contains(&y) { 0 } else { 255 });
-        let art = vectorize(&bytes, &params(ImageMode::Thinning(ThinningParams::default()))).unwrap();
+        let bytes = png_bytes(40, 40, |x, y| {
+            if (18..22).contains(&x) && (5..35).contains(&y) {
+                0
+            } else {
+                255
+            }
+        });
+        let art = vectorize(
+            &bytes,
+            &params(ImageMode::Thinning(ThinningParams::default())),
+        )
+        .unwrap();
         assert_eq!(art.pages[0].strokes.len(), 1);
         assert!(!art.pages[0].strokes[0].closed);
     }
@@ -131,13 +169,23 @@ mod tests {
     #[test]
     fn squiggle_mode_rows() {
         let bytes = png_bytes(60, 40, |x, _| if x < 30 { 40 } else { 220 });
-        let art = vectorize(&bytes, &params(ImageMode::Squiggle(SquiggleParams::default()))).unwrap();
+        let art = vectorize(
+            &bytes,
+            &params(ImageMode::Squiggle(SquiggleParams::default())),
+        )
+        .unwrap();
         assert!(art.pages[0].strokes.len() >= 5);
     }
 
     #[test]
     fn lines_mode_contour_plus_hatch() {
-        let bytes = png_bytes(50, 50, |x, y| if (10..40).contains(&x) && (10..40).contains(&y) { 0 } else { 255 });
+        let bytes = png_bytes(50, 50, |x, y| {
+            if (10..40).contains(&x) && (10..40).contains(&y) {
+                0
+            } else {
+                255
+            }
+        });
         let art = vectorize(&bytes, &params(ImageMode::Lines(LinesParams::default()))).unwrap();
         let strokes = &art.pages[0].strokes;
         assert!(strokes.iter().any(|s| s.closed), "应包含轮廓");

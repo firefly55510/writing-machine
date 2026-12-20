@@ -27,10 +27,15 @@ struct BlockDef {
 
 impl Entity {
     fn get(&self, code: i32) -> Option<&str> {
-        self.pairs.iter().find(|(c, _)| *c == code).map(|(_, v)| v.as_str())
+        self.pairs
+            .iter()
+            .find(|(c, _)| *c == code)
+            .map(|(_, v)| v.as_str())
     }
     fn num(&self, code: i32, default: f64) -> f64 {
-        self.get(code).and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(default)
+        self.get(code)
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .unwrap_or(default)
     }
     fn pt(&self, xc: i32, yc: i32) -> Point {
         Point::new(self.num(xc, 0.0), self.num(yc, 0.0))
@@ -51,7 +56,11 @@ pub fn import_dxf_bytes(bytes: &[u8], params: &VectorParams) -> Result<Vec<Polyl
         emit(e, &blocks, &mut out, 0);
     }
     // y 翻转（DXF y 向上 → 页面向下）
-    let max_y = out.iter().flat_map(|l| l.points.iter()).map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+    let max_y = out
+        .iter()
+        .flat_map(|l| l.points.iter())
+        .map(|p| p.y)
+        .fold(f64::NEG_INFINITY, f64::max);
     if max_y.is_finite() {
         for pl in &mut out {
             for p in &mut pl.points {
@@ -74,7 +83,9 @@ fn tokenize(text: &str) -> Result<Vec<Pair>> {
     let mut pairs = Vec::new();
     while let Some(code) = lines.next() {
         let Some(value) = lines.next() else { break };
-        let code: i32 = code.parse().map_err(|_| Error::InvalidData(format!("DXF 组码无效: {code}")))?;
+        let code: i32 = code
+            .parse()
+            .map_err(|_| Error::InvalidData(format!("DXF 组码无效: {code}")))?;
         pairs.push((code, value.to_string()));
     }
     if pairs.is_empty() {
@@ -103,18 +114,36 @@ fn split_sections(pairs: &[Pair]) -> (HashMap<String, BlockDef>, Vec<Entity>) {
             // 块头属性扫描到下一个 0 组码为止（块名/基点可能离 BLOCK 较远，
             // 固定 take(6) 会漏掉名字导致 INSERT 丢块）
             let header: Vec<&Pair> = pairs[i + 1..].iter().take_while(|(c, _)| *c != 0).collect();
-            let name = header.iter().find(|(c, _)| *c == 2).map(|(_, v)| v.clone()).unwrap_or_default();
+            let name = header
+                .iter()
+                .find(|(c, _)| *c == 2)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
             let base = Point::new(
-                header.iter().find(|(c, _)| *c == 10).and_then(|(_, v)| v.trim().parse().ok()).unwrap_or(0.0),
-                header.iter().find(|(c, _)| *c == 20).and_then(|(_, v)| v.trim().parse().ok()).unwrap_or(0.0),
+                header
+                    .iter()
+                    .find(|(c, _)| *c == 10)
+                    .and_then(|(_, v)| v.trim().parse().ok())
+                    .unwrap_or(0.0),
+                header
+                    .iter()
+                    .find(|(c, _)| *c == 20)
+                    .and_then(|(_, v)| v.trim().parse().ok())
+                    .unwrap_or(0.0),
             );
             current_block = Some(name.clone());
-            blocks.entry(name).or_insert(BlockDef { base, entities: Vec::new() });
+            blocks.entry(name).or_insert(BlockDef {
+                base,
+                entities: Vec::new(),
+            });
         } else if *code == 0 && section == "BLOCKS" && value == "ENDBLK" {
             current_block = None;
         } else if *code == 0 && (section == "ENTITIES" || section == "BLOCKS") {
             // 收集一个实体：从当前 0 组码到下一个 0 组码。
-            let mut e = Entity { kind: value.clone(), pairs: Vec::new() };
+            let mut e = Entity {
+                kind: value.clone(),
+                pairs: Vec::new(),
+            };
             i += 1;
             while i < pairs.len() && pairs[i].0 != 0 {
                 e.pairs.push(pairs[i].clone());
@@ -135,7 +164,10 @@ fn split_sections(pairs: &[Pair]) -> (HashMap<String, BlockDef>, Vec<Entity>) {
 fn emit(e: &Entity, blocks: &HashMap<String, BlockDef>, out: &mut Vec<Polyline>, depth: usize) {
     match e.kind.as_str() {
         "LINE" => {
-            out.push(Polyline { points: vec![e.pt(10, 20), e.pt(11, 21)], closed: false });
+            out.push(Polyline {
+                points: vec![e.pt(10, 20), e.pt(11, 21)],
+                closed: false,
+            });
         }
         "LWPOLYLINE" => {
             let verts: Vec<(Point, f64)> = collect_pairs(&e.pairs, 10, 20, 42);
@@ -174,16 +206,25 @@ fn emit(e: &Entity, blocks: &HashMap<String, BlockDef>, out: &mut Vec<Polyline>,
             let mut pts = Vec::new();
             for i in 0..=steps {
                 let t = t0 + (t1 - t0) * i as f64 / steps as f64;
-                pts.push(Point::new(c.x + major.x * t.cos() + minor.x * t.sin(), c.y + major.y * t.cos() + minor.y * t.sin()));
+                pts.push(Point::new(
+                    c.x + major.x * t.cos() + minor.x * t.sin(),
+                    c.y + major.y * t.cos() + minor.y * t.sin(),
+                ));
             }
-            out.push(Polyline { points: pts, closed: (t1 - t0).abs() >= std::f64::consts::TAU - 1e-6 });
+            out.push(Polyline {
+                points: pts,
+                closed: (t1 - t0).abs() >= std::f64::consts::TAU - 1e-6,
+            });
         }
         "SPLINE" => {
             let fit: Vec<Point> = collect_points(&e.pairs, 11, 21);
             let ctrl: Vec<Point> = collect_points(&e.pairs, 10, 20);
             let pts = if fit.len() >= 2 { fit } else { ctrl };
             if pts.len() >= 2 {
-                out.push(Polyline { points: pts, closed: e.flag(1) });
+                out.push(Polyline {
+                    points: pts,
+                    closed: e.flag(1),
+                });
             }
         }
         "INSERT" => {
@@ -191,7 +232,9 @@ fn emit(e: &Entity, blocks: &HashMap<String, BlockDef>, out: &mut Vec<Polyline>,
                 return;
             }
             let name = e.get(2).unwrap_or("");
-            let Some(block) = blocks.get(name) else { return };
+            let Some(block) = blocks.get(name) else {
+                return;
+            };
             let ins = e.pt(10, 20);
             let sx = e.num(41, 1.0);
             let sy = e.num(42, 1.0);
@@ -212,7 +255,10 @@ fn emit(e: &Entity, blocks: &HashMap<String, BlockDef>, out: &mut Vec<Polyline>,
                         Point::new(ins.x + x * cos - y * sin, ins.y + x * sin + y * cos)
                     })
                     .collect();
-                out.push(Polyline { points: pts, closed: pl.closed });
+                out.push(Polyline {
+                    points: pts,
+                    closed: pl.closed,
+                });
             }
         }
         _ => {}
@@ -252,7 +298,9 @@ fn collect_pairs(pairs: &[Pair], xc: i32, yc: i32, bulge_code: i32) -> Vec<(Poin
     let mut out: Vec<(Point, f64)> = Vec::new();
     let mut x: Option<f64> = None;
     for (c, v) in pairs {
-        let Ok(n) = v.trim().parse::<f64>() else { continue };
+        let Ok(n) = v.trim().parse::<f64>() else {
+            continue;
+        };
         if *c == xc {
             x = Some(n);
         } else if *c == yc {
@@ -270,7 +318,10 @@ fn collect_pairs(pairs: &[Pair], xc: i32, yc: i32, bulge_code: i32) -> Vec<(Poin
 }
 
 fn collect_points(pairs: &[Pair], xc: i32, yc: i32) -> Vec<Point> {
-    collect_pairs(pairs, xc, yc, -999).into_iter().map(|(p, _)| p).collect()
+    collect_pairs(pairs, xc, yc, -999)
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect()
 }
 
 fn push_polyline_with_bulge(verts: &[(Point, f64)], closed: bool, out: &mut Vec<Polyline>) {
@@ -290,7 +341,10 @@ fn push_polyline_with_bulge(verts: &[(Point, f64)], closed: bool, out: &mut Vec<
             pts.extend(bulge_arc(a, b, bulge));
         }
     }
-    out.push(Polyline { points: pts, closed });
+    out.push(Polyline {
+        points: pts,
+        closed,
+    });
 }
 
 /// 凸度圆弧：bulge = tan(包含角/4)，符号表示方向。返回不含起点的弧上点列。
@@ -309,7 +363,10 @@ fn bulge_arc(a: Point, b: Point, bulge: f64) -> Vec<Point> {
     let ny = dx / chord;
     let h = radius - sagitta.abs();
     // 正凸度弧向行进方向左侧凸出，圆心在弦的右侧。
-    let center = Point::new(mid.x - nx * h * bulge.signum(), mid.y - ny * h * bulge.signum());
+    let center = Point::new(
+        mid.x - nx * h * bulge.signum(),
+        mid.y - ny * h * bulge.signum(),
+    );
     let a0 = (a.y - center.y).atan2(a.x - center.x);
     let a1 = (b.y - center.y).atan2(b.x - center.x);
     let mut sweep = a1 - a0;
@@ -347,7 +404,10 @@ fn arc(c: Point, r: f64, start_deg: f64, end_deg: f64, full: bool) -> Polyline {
         let t = a0 + sweep * i as f64 / steps as f64;
         pts.push(Point::new(c.x + r * t.cos(), c.y + r * t.sin()));
     }
-    Polyline { points: pts, closed: full }
+    Polyline {
+        points: pts,
+        closed: full,
+    }
 }
 
 #[cfg(test)]
@@ -361,7 +421,10 @@ mod tests {
         let lines = import_dxf_bytes(SAMPLE.as_bytes(), &VectorParams::default()).unwrap();
         // LINE + LWPOLYLINE + CIRCLE + ARC + INSERT(2 lines) = 6
         assert_eq!(lines.len(), 6);
-        assert!(lines.iter().any(|l| l.closed && l.points.len() == 5), "闭合多段线");
+        assert!(
+            lines.iter().any(|l| l.closed && l.points.len() == 5),
+            "闭合多段线"
+        );
         assert!(lines.iter().any(|l| l.closed && l.points.len() > 30), "圆");
         // y 翻转后所有 y >= 0
         assert!(lines.iter().flat_map(|l| &l.points).all(|p| p.y >= -1e-9));
@@ -396,7 +459,12 @@ mod tests {
         let dxf = "0\nSECTION\n2\nENTITIES\n0\nPOLYLINE\n70\n0\n10\n0\n20\n0\n30\n0\n0\nVERTEX\n10\n5\n20\n5\n0\nVERTEX\n10\n15\n20\n5\n0\nSEQEND\n0\nENDSEC\n0\nEOF\n";
         let lines = import_dxf_bytes(dxf.as_bytes(), &VectorParams::default()).unwrap();
         assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].points.len(), 2, "不应多出连向原点的顶点: {:?}", lines[0].points);
+        assert_eq!(
+            lines[0].points.len(),
+            2,
+            "不应多出连向原点的顶点: {:?}",
+            lines[0].points
+        );
     }
 
     #[test]
@@ -414,7 +482,11 @@ mod tests {
         let dxf = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB\n10\n10\n20\n10\n0\nLINE\n10\n10\n20\n10\n11\n20\n21\n10\n0\nENDBLK\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nINSERT\n2\nB\n10\n100\n20\n100\n0\nENDSEC\n0\nEOF\n";
         let lines = import_dxf_bytes(dxf.as_bytes(), &VectorParams::default()).unwrap();
         assert_eq!(lines.len(), 1);
-        let min_x = lines[0].points.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+        let min_x = lines[0]
+            .points
+            .iter()
+            .map(|p| p.x)
+            .fold(f64::INFINITY, f64::min);
         assert!((min_x - 100.0).abs() < 1e-9, "min_x={min_x}");
     }
 

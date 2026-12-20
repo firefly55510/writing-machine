@@ -3,36 +3,45 @@
 //! 对 GUI / CLI 暴露粗粒度用例：
 //! 打开/输入 → `process`（排版）→ `preview`/`render_png` → `plan`/`export_gcode` → `connect`/`send_job`（下发）。
 //! 界面层（`wm-cli` / `wm-gui`）只与本 crate 交互，不直接拼装底层调用。
+//!
+//! - [`device`]：连接目标（仿真器/真实串口）、固件识别与 [`DeviceSession`] 会话句柄。
+//! - [`worker`]：后台排版/渲染/导出的 [`PreviewWorker`]，界面线程只提交任务与取回结果。
 #![forbid(unsafe_code)]
+
+pub mod device;
+pub mod worker;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+pub use device::{
+    list_serial_ports, ConnectRequest, ConnectTarget, DeviceCommand, DeviceOutcome, DeviceResult,
+    DeviceSession,
+};
+pub use worker::{
+    render_export_png, GcodeExport, PreviewWorker, ProcessJob, ProcessKind, WorkerOutcome,
+};
+
+// 供界面层使用的公开数据类型（界面层无需直接依赖这些底层 crate）。
+pub use wm_layout::{CopyTemplate, IndentKind, TextItem};
+pub use wm_machine::{FirmwareInfo, JobOutcome, MachineEvent};
+pub use wm_storage::Defaults;
+
 use wm_core::{
-    AppSettings, Artwork, Error, LayoutEngine, LayoutParams, MachineProfile, ProcessContext, Result,
-    SourceInput, TextParams,
+    AppSettings, Artwork, Error, LayoutParams, MachineProfile, ProcessContext, Result, SourceInput,
+    TextParams,
 };
 use wm_font::FontLibrary;
 use wm_gcode::{dialect_for, emit_program, plan, DialectConfig, PlanOptions, Toolpath};
-use wm_machine::driver::DeviceDriver;
-use wm_machine::event::{EventSink, JobOutcome, MachineEvent};
+use wm_machine::event::EventSink;
 use wm_machine::transport::Transport;
-use wm_machine::{FirmwareDriver, FirmwareInfo};
-use wm_render::{render_artwork_png, Viewport};
-use wm_storage::Defaults;
 
 /// 当前会话的工作区：用户设置 + 当前机器档案。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Workspace {
     pub settings: AppSettings,
     pub profile: MachineProfile,
-}
-
-impl Default for Workspace {
-    fn default() -> Self {
-        Self { settings: AppSettings::default(), profile: MachineProfile::default() }
-    }
 }
 
 impl Workspace {
@@ -46,13 +55,18 @@ impl Workspace {
 
     /// 组装排版上下文。
     pub fn context(&self) -> ProcessContext<'_> {
-        ProcessContext { settings: &self.settings, profile: &self.profile }
+        ProcessContext {
+            settings: &self.settings,
+            profile: &self.profile,
+        }
     }
 
     /// 组装方言配置（含起止自定义代码）。
     pub fn dialect_config(&self) -> DialectConfig {
-        DialectConfig::new(self.profile.clone())
-            .with_script(self.settings.start_gcode.clone(), self.settings.end_gcode.clone())
+        DialectConfig::new(self.profile.clone()).with_script(
+            self.settings.start_gcode.clone(),
+            self.settings.end_gcode.clone(),
+        )
     }
 }
 
@@ -81,8 +95,8 @@ pub struct AppService {
     pub toolpath: Option<Toolpath>,
     /// 最近一次导出的 G-code 文本。
     pub last_gcode: Option<String>,
-    /// 当前设备驱动（连接后存在）。
-    driver: Option<DeviceDriver>,
+    /// 当前设备会话（连接后存在）。
+    session: Option<DeviceSession>,
     /// 最近一次错误信息。
     pub last_error: Option<String>,
 }
@@ -103,7 +117,7 @@ impl AppService {
             artwork: None,
             toolpath: None,
             last_gcode: None,
-            driver: None,
+            session: None,
             last_error: None,
         }
     }
@@ -128,49 +142,54 @@ impl AppService {
         self.fonts = fonts.into();
     }
 
+    /// 组装当前会话环境下的排版任务快照（可交给后台 [`PreviewWorker`] 执行）。
+    pub fn process_job(&self, input: SourceInput, params: LayoutParams) -> ProcessJob {
+        ProcessJob {
+            kind: ProcessKind::Layout(params, input),
+            fonts: self.fonts.clone(),
+            font_name: self.font_name.clone(),
+            settings: self.workspace.settings.clone(),
+            profile: self.workspace.profile.clone(),
+        }
+    }
+
+    /// 组装誊写模板排版任务快照。
+    pub fn template_job(&self, tpl: CopyTemplate) -> ProcessJob {
+        ProcessJob {
+            kind: ProcessKind::Template(tpl),
+            fonts: self.fonts.clone(),
+            font_name: self.font_name.clone(),
+            settings: self.workspace.settings.clone(),
+            profile: self.workspace.profile.clone(),
+        }
+    }
+
     /// 排版：支持 `Text` / `FontText`（其余变体返回“尚未实现”错误）。
     pub fn process(&mut self, input: &SourceInput, params: &LayoutParams) -> Result<Artwork> {
         self.state = SessionState::Processing;
-        let ctx = self.workspace.context();
-        let result = {
-            let mut service = wm_layout::LayoutService::from_arc(self.fonts.clone());
-            service.font_name = self.font_name.clone();
-            service.layout(input, params, &ctx)
-        };
-        match result {
-            Ok(artwork) => {
-                self.artwork = Some(artwork.clone());
-                self.toolpath = None;
-                self.last_gcode = None;
-                self.last_error = None;
-                self.state = SessionState::Preview;
-                Ok(artwork)
-            }
-            Err(e) => {
-                self.last_error = Some(e.to_string());
-                self.state = SessionState::Failed;
-                Err(e)
-            }
-        }
+        let job = self.process_job(input.clone(), params.clone());
+        self.finish_layout(job.layout())
     }
 
     /// 文字排版快捷入口。
     pub fn process_text(&mut self, text: &str, params: &TextParams) -> Result<Artwork> {
-        self.process(&SourceInput::Text(text.to_string()), &LayoutParams::Text(params.clone()))
+        self.process(
+            &SourceInput::Text(text.to_string()),
+            &LayoutParams::Text(params.clone()),
+        )
     }
 
     /// 誊写模板排版快捷入口（多文本框 + 缩进）。
-    pub fn process_template(&mut self, tpl: &wm_layout::CopyTemplate) -> Result<Artwork> {
+    pub fn process_template(&mut self, tpl: &CopyTemplate) -> Result<Artwork> {
         self.state = SessionState::Processing;
-        let default_font = self.fonts.fonts.first();
-        let result = wm_layout::layout_template(tpl, &self.fonts, default_font);
+        let job = self.template_job(tpl.clone());
+        self.finish_layout(job.layout())
+    }
+
+    fn finish_layout(&mut self, result: Result<Artwork>) -> Result<Artwork> {
         match result {
             Ok(artwork) => {
-                self.artwork = Some(artwork.clone());
-                self.toolpath = None;
-                self.last_gcode = None;
-                self.last_error = None;
-                self.state = SessionState::Preview;
+                self.apply_artwork(artwork.clone());
                 Ok(artwork)
             }
             Err(e) => {
@@ -179,6 +198,30 @@ impl AppService {
                 Err(e)
             }
         }
+    }
+
+    /// 采纳一份新的排版结果（界面线程收到后台预览结果后调用）。
+    pub fn apply_artwork(&mut self, artwork: Artwork) {
+        self.artwork = Some(artwork);
+        self.toolpath = None;
+        self.last_gcode = None;
+        self.last_error = None;
+        self.state = SessionState::Preview;
+    }
+
+    /// 采纳后台导出的 G-code 与动作序列。
+    pub fn apply_export(&mut self, toolpath: Toolpath, gcode: String) {
+        self.toolpath = Some(toolpath);
+        self.last_gcode = Some(gcode);
+        if self.artwork.is_some() && self.state != SessionState::Sending {
+            self.state = SessionState::Preview;
+        }
+    }
+
+    /// 使已有动作序列与导出文本失效（提交新预览/导出前调用，避免下发旧作业）。
+    pub fn invalidate_toolpath(&mut self) {
+        self.toolpath = None;
+        self.last_gcode = None;
     }
 
     /// 由 Artwork 生成动作序列（应用当前坐标变换、速度设置）。
@@ -210,13 +253,13 @@ impl AppService {
     }
 
     /// 把一页/整份结果渲染为 PNG 字节（按 `max_width × max_height` 自适应缩放，留 12px 边距）。
-    pub fn render_png(&self, artwork: &Artwork, max_width: u32, max_height: u32) -> Result<Vec<u8>> {
-        let default_size = wm_core::Size::new(210.0, 297.0);
-        let page_size = artwork.pages.first().map(|p| p.size).unwrap_or(default_size);
-        let width = max_width.max(16);
-        let height = max_height.max(16);
-        let viewport = Viewport::fit(page_size, width, height, 12.0);
-        render_artwork_png(artwork, &viewport).map_err(|e| Error::InvalidData(e.to_string()))
+    pub fn render_png(
+        &self,
+        artwork: &Artwork,
+        max_width: u32,
+        max_height: u32,
+    ) -> Result<Vec<u8>> {
+        render_export_png(artwork, max_width, max_height).map_err(Error::InvalidData)
     }
 
     // ---------------------------------------------------------------------------------
@@ -224,12 +267,15 @@ impl AppService {
     // ---------------------------------------------------------------------------------
 
     /// 连接设备（给定传输层：真实串口或仿真器），事件经 `sink` 上报。
-    pub async fn connect(&mut self, transport: Box<dyn Transport>, sink: EventSink) -> Result<FirmwareInfo> {
-        let mut driver = DeviceDriver::new(transport, self.workspace.dialect_config());
-        driver.set_sink(sink);
-        match driver.connect().await {
-            Ok(info) => {
-                self.driver = Some(driver);
+    pub async fn connect(
+        &mut self,
+        transport: Box<dyn Transport>,
+        sink: EventSink,
+    ) -> Result<FirmwareInfo> {
+        let request = self.connect_request(transport);
+        match request.connect(sink).await {
+            Ok((session, info)) => {
+                self.session = Some(session);
                 self.last_error = None;
                 Ok(info)
             }
@@ -242,59 +288,72 @@ impl AppService {
     }
 
     pub fn is_connected(&self) -> bool {
-        self.driver.is_some()
+        self.session.is_some()
     }
 
-    /// 断开设备。
+    /// 断开设备；关闭会话失败时返回错误（会话仍会被释放）。
     pub async fn disconnect(&mut self) -> Result<()> {
-        if let Some(mut driver) = self.driver.take() {
-            driver.disconnect().await.map_err(|e| Error::Machine(e.to_string()))?;
-        }
+        let result = match self.session.take() {
+            Some(session) => session.disconnect().await,
+            None => Ok(()),
+        };
         if self.state == SessionState::Sending {
             self.state = SessionState::Idle;
         }
-        Ok(())
+        result
     }
 
     /// 下发给定动作序列；进度/应答通过连接时的事件通道上报。
     pub async fn send_job(&mut self, job: &Toolpath) -> Result<JobOutcome> {
-        let driver = self.driver.as_mut().ok_or_else(|| Error::Machine("未连接设备".into()))?;
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| Error::Machine("未连接设备".into()))?;
         self.state = SessionState::Sending;
-        match driver.run_job(job).await {
-            Ok(outcome) => {
-                self.state = if outcome == JobOutcome::Completed { SessionState::Preview } else { SessionState::Idle };
+        match session.execute(DeviceCommand::SendJob(job.clone())).await {
+            Ok(DeviceResult::Job(outcome)) => {
+                self.state = if outcome == JobOutcome::Completed {
+                    SessionState::Preview
+                } else {
+                    SessionState::Idle
+                };
                 Ok(outcome)
             }
+            Ok(DeviceResult::Done) => Ok(JobOutcome::Completed),
             Err(e) => {
                 self.last_error = Some(e.to_string());
                 self.state = SessionState::Failed;
-                Err(Error::Machine(e.to_string()))
+                Err(e)
             }
         }
     }
 
     /// 下发最近一次导出的作业（需先 `export_gcode` 或设置 `toolpath`）。
     pub async fn send_last_job(&mut self) -> Result<JobOutcome> {
-        let job = self.toolpath.clone().ok_or_else(|| Error::Machine("尚未生成作业".into()))?;
+        let job = self
+            .toolpath
+            .clone()
+            .ok_or_else(|| Error::Machine("尚未生成作业".into()))?;
         self.send_job(&job).await
     }
 
     /// 取当前连接的取消标志（作业执行中置 `true` 可中止）。
     pub fn cancel_flag(&self) -> Option<Arc<AtomicBool>> {
-        self.driver.as_ref().map(|d| d.cancel_flag())
+        self.session.as_ref().map(|s| s.cancel_flag())
     }
 
-    /// 暂时取出设备驱动（供界面层把长作业放到后台任务执行，避免阻塞 UI 线程）。
+    /// 暂时取出设备会话（供界面层把长操作放到后台任务执行，避免阻塞 UI 线程）。
     ///
-    /// 作业结束后必须用 [`Self::restore_driver`] 归还；取出期间
+    /// 操作结束后必须用 [`Self::restore_session`] 归还；取出期间
     /// [`Self::is_connected`] 为 `false`，其它设备操作会报“未连接设备”。
-    pub fn take_driver(&mut self) -> Option<DeviceDriver> {
-        self.driver.take()
+    pub fn take_session(&mut self) -> Option<DeviceSession> {
+        self.session.take()
     }
 
-    /// 归还后台作业持有的设备驱动。
-    pub fn restore_driver(&mut self, driver: DeviceDriver) {
-        self.driver = Some(driver);
+    /// 归还后台任务持有的设备会话，并同步自动识别出的机器档案。
+    pub fn restore_session(&mut self, session: DeviceSession) {
+        self.workspace.profile = session.profile().clone();
+        self.session = Some(session);
     }
 
     /// 请求取消正在执行的作业。
@@ -308,57 +367,74 @@ impl AppService {
         }
     }
 
+    async fn session_exec(&mut self, command: DeviceCommand) -> Result<()> {
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| Error::Machine("未连接设备".into()))?;
+        session.execute(command).await.map(|_| ())
+    }
+
     /// 回零。
     pub async fn home(&mut self) -> Result<()> {
-        let driver = self.driver.as_mut().ok_or_else(|| Error::Machine("未连接设备".into()))?;
-        driver.home().await.map_err(|e| Error::Machine(e.to_string()))
+        self.session_exec(DeviceCommand::Home).await
     }
 
     /// 相对点动（mm）。
     pub async fn jog(&mut self, dx: f64, dy: f64) -> Result<()> {
         let feed = self.workspace.settings.jog_speed;
-        let driver = self.driver.as_mut().ok_or_else(|| Error::Machine("未连接设备".into()))?;
-        driver
-            .jog(wm_core::Point::new(dx, dy), feed)
-            .await
-            .map_err(|e| Error::Machine(e.to_string()))
+        self.session_exec(DeviceCommand::Jog { dx, dy, feed }).await
     }
 
     /// 把当前机器档案写入设备（Grbl `$30/$31/$6`、EBB `SC`）。
     pub async fn apply_settings(&mut self) -> Result<()> {
-        let driver = self.driver.as_mut().ok_or_else(|| Error::Machine("未连接设备".into()))?;
-        driver.apply_settings().await.map_err(|e| Error::Machine(e.to_string()))
+        self.session_exec(DeviceCommand::ApplySettings).await
     }
 
     /// 发送一行原始命令。
     pub async fn send_raw(&mut self, line: &str) -> Result<()> {
-        let driver = self.driver.as_mut().ok_or_else(|| Error::Machine("未连接设备".into()))?;
-        driver.send_raw(line).await.map_err(|e| Error::Machine(e.to_string()))
+        self.session_exec(DeviceCommand::SendRaw(line.to_string()))
+            .await
     }
 }
 
 /// 方便界面层：新建一个事件通道。
-pub fn event_channel() -> (EventSink, tokio::sync::mpsc::UnboundedReceiver<MachineEvent>) {
+pub fn event_channel() -> (
+    EventSink,
+    tokio::sync::mpsc::UnboundedReceiver<MachineEvent>,
+) {
     tokio::sync::mpsc::unbounded_channel()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wm_core::{Align, Firmware, PageTemplate, Polyline, Point, Stroke};
+    use wm_core::{Align, Firmware, PageTemplate, Point, Polyline, Stroke};
     use wm_font::{Gfont, Glyph};
     use wm_machine::testing::MockTransport;
 
     fn demo_font() -> Gfont {
         let square = |c: char| {
-            Glyph::from_raw(c, &[0.0f32, -10.0, 10.0, -10.0, 10.0, 0.0, 0.0, 0.0, 0.0, -10.0], &[0, 1, 1, 1, 1])
+            Glyph::from_raw(
+                c,
+                &[0.0f32, -10.0, 10.0, -10.0, 10.0, 0.0, 0.0, 0.0, 0.0, -10.0],
+                &[0, 1, 1, 1, 1],
+            )
         };
         Gfont::from_glyphs("demo", "演示", 100, vec![square('中'), square('文')])
     }
 
     fn text_params() -> TextParams {
         TextParams {
-            page: PageTemplate { width: 100.0, height: 100.0, left: 10.0, right: 10.0, top: 5.0, bottom: 5.0, rotation: 0.0 },
+            page: PageTemplate {
+                width: 100.0,
+                height: 100.0,
+                left: 10.0,
+                right: 10.0,
+                top: 5.0,
+                bottom: 5.0,
+                rotation: 0.0,
+            },
             font_size: 100.0,
             line_height: 1.0,
             letter_spacing: 0.0,
@@ -388,14 +464,20 @@ mod tests {
         assert_eq!(app.workspace.settings.tool_on_delay, 0.2);
         assert_eq!(app.workspace.settings.tool_off_delay, 0.2);
         assert_eq!(app.workspace.profile.tool_on_delay, 0.2);
-        let _ = Polyline { points: vec![], closed: false };
+        let _ = Polyline {
+            points: vec![],
+            closed: false,
+        };
     }
 
     #[test]
     fn text_to_gcode_pipeline_sets_session_state() {
         let mut app = app();
         let gcode = app
-            .export_gcode(&SourceInput::Text("中文".into()), &LayoutParams::Text(text_params()))
+            .export_gcode(
+                &SourceInput::Text("中文".into()),
+                &LayoutParams::Text(text_params()),
+            )
             .unwrap();
         assert_eq!(app.state, SessionState::Preview);
         assert!(app.toolpath.is_some());
@@ -415,7 +497,21 @@ mod tests {
     #[test]
     fn process_text_failure_sets_failed_state() {
         let mut app = app();
-        let err = app.process_text("中", &TextParams { page: PageTemplate { width: 20.0, height: 100.0, left: 10.0, right: 10.0, top: 5.0, bottom: 5.0, rotation: 0.0 }, ..text_params() });
+        let err = app.process_text(
+            "中",
+            &TextParams {
+                page: PageTemplate {
+                    width: 20.0,
+                    height: 100.0,
+                    left: 10.0,
+                    right: 10.0,
+                    top: 5.0,
+                    bottom: 5.0,
+                    rotation: 0.0,
+                },
+                ..text_params()
+            },
+        );
         assert!(err.is_err());
         assert_eq!(app.state, SessionState::Failed);
         assert!(app.last_error.is_some());
@@ -427,7 +523,12 @@ mod tests {
 
     #[test]
     fn export_gcode_supports_all_firmwares() {
-        for fw in [Firmware::Grbl, Firmware::Marlin, Firmware::Kat, Firmware::Ebb] {
+        for fw in [
+            Firmware::Grbl,
+            Firmware::Marlin,
+            Firmware::Kat,
+            Firmware::Ebb,
+        ] {
             let mut app = app();
             app.workspace.profile = MachineProfile::for_firmware(fw);
             app.workspace.profile.feed_rate = 1200;
@@ -439,7 +540,10 @@ mod tests {
             app.workspace.settings.start_gcode = "G28".into();
             app.workspace.settings.end_gcode = "M84".into();
             let gcode = app
-                .export_gcode(&SourceInput::Text("中".into()), &LayoutParams::Text(text_params()))
+                .export_gcode(
+                    &SourceInput::Text("中".into()),
+                    &LayoutParams::Text(text_params()),
+                )
                 .unwrap();
             if fw == Firmware::Kat {
                 // KAT 的 begin 只绑定驱动（见 kat/a.java），不输出起始脚本；笔控固定 E0.2/E6
@@ -475,12 +579,19 @@ mod tests {
         app.workspace.profile.pen_up_pos = 12000;
         app.workspace.profile.pen_down_pos = 18000;
         let (tx, mut rx) = event_channel();
-        let info = app.connect(Box::new(MockTransport::grbl()), tx).await.unwrap();
+        let info = app
+            .connect(Box::new(MockTransport::grbl()), tx)
+            .await
+            .unwrap();
         assert_eq!(info.firmware, Firmware::Grbl);
         assert_eq!(info.version.as_deref(), Some("1.1f"));
         assert!(app.is_connected());
 
-        app.export_gcode(&SourceInput::Text("中".into()), &LayoutParams::Text(text_params())).unwrap();
+        app.export_gcode(
+            &SourceInput::Text("中".into()),
+            &LayoutParams::Text(text_params()),
+        )
+        .unwrap();
         let outcome = app.send_last_job().await.unwrap();
         assert_eq!(outcome, JobOutcome::Completed);
         assert_eq!(app.state, SessionState::Preview);
@@ -511,8 +622,14 @@ mod tests {
         let mut app = app();
         app.workspace.profile = MachineProfile::for_firmware(Firmware::Grbl);
         let (tx, _rx) = event_channel();
-        app.connect(Box::new(MockTransport::grbl()), tx).await.unwrap();
-        app.export_gcode(&SourceInput::Text("中文".into()), &LayoutParams::Text(text_params())).unwrap();
+        app.connect(Box::new(MockTransport::grbl()), tx)
+            .await
+            .unwrap();
+        app.export_gcode(
+            &SourceInput::Text("中文".into()),
+            &LayoutParams::Text(text_params()),
+        )
+        .unwrap();
         assert!(app.cancel());
         let outcome = app.send_last_job().await.unwrap();
         assert_eq!(outcome, JobOutcome::Cancelled);
@@ -522,13 +639,17 @@ mod tests {
     #[test]
     fn load_font_dir_reads_real_gfonts_when_available() {
         // 优先 WM_TEST_FONT_DIR 环境变量，其次仓库同级/原版运行时的 gcodeFonts
-        let dir = std::env::var("WM_TEST_FONT_DIR").ok().map(std::path::PathBuf::from).filter(|p| p.is_dir()).or_else(|| {
-            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-            ["gcodeFonts", "kuixian-engraving/runtime/gcodeFonts"]
-                .iter()
-                .map(|c| root.join(c))
-                .find(|p| p.is_dir())
-        });
+        let dir = std::env::var("WM_TEST_FONT_DIR")
+            .ok()
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_dir())
+            .or_else(|| {
+                let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+                ["gcodeFonts", "kuixian-engraving/runtime/gcodeFonts"]
+                    .iter()
+                    .map(|c| root.join(c))
+                    .find(|p| p.is_dir())
+            });
         let Some(dir) = dir else {
             eprintln!("跳过字库加载测试：未找到 gcodeFonts 目录（可用 WM_TEST_FONT_DIR 指定）");
             return;
@@ -537,7 +658,11 @@ mod tests {
         let count = app.load_font_dir(&dir).unwrap();
         assert!(count >= 10, "count={count}");
         // 宋体样本含「中」「文」
-        let some_font = app.fonts.fonts.iter().find(|f| f.has_char('中') && f.has_char('文'));
+        let some_font = app
+            .fonts
+            .fonts
+            .iter()
+            .find(|f| f.has_char('中') && f.has_char('文'));
         assert!(some_font.is_some(), "样本中应存在含「中」「文」的字体");
     }
 
@@ -545,7 +670,13 @@ mod tests {
     fn plan_helpers_expose_toolpath_and_render() {
         let mut app = app();
         let artwork = app
-            .process(&SourceInput::Bytes { name: None, data: "文".as_bytes().to_vec() }, &LayoutParams::FontText(text_params()))
+            .process(
+                &SourceInput::Bytes {
+                    name: None,
+                    data: "文".as_bytes().to_vec(),
+                },
+                &LayoutParams::FontText(text_params()),
+            )
             .unwrap();
         let tp = app.plan_artwork(&artwork);
         assert!(!tp.actions.is_empty());
@@ -553,5 +684,126 @@ mod tests {
         assert!(gcode.contains("G21"));
         let _ = Point::ZERO;
         let _ = Stroke::new(vec![], false);
+    }
+
+    #[tokio::test]
+    async fn connect_target_simulator_and_take_session_roundtrip() {
+        let mut app = app();
+        let (tx, _rx) = event_channel();
+        let info = app
+            .connect_target(
+                ConnectTarget::Simulator {
+                    firmware: Firmware::Ebb,
+                },
+                tx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(info.firmware, Firmware::Ebb);
+        assert!(app.is_connected());
+
+        let mut session = app.take_session().expect("刚连接的会话应可取出");
+        assert!(!app.is_connected());
+        // 会话借出期间设备操作报未连接
+        assert!(app.jog(1.0, 0.0).await.is_err());
+
+        app.export_gcode(
+            &SourceInput::Text("中".into()),
+            &LayoutParams::Text(text_params()),
+        )
+        .unwrap();
+        let job = app.toolpath.clone().unwrap();
+        let feed = app.workspace.settings.jog_speed;
+        assert_eq!(
+            session
+                .execute(DeviceCommand::Jog {
+                    dx: 1.0,
+                    dy: 0.0,
+                    feed
+                })
+                .await
+                .unwrap(),
+            DeviceResult::Done
+        );
+        assert_eq!(
+            session.execute(DeviceCommand::Home).await.unwrap(),
+            DeviceResult::Done
+        );
+        assert_eq!(
+            session.execute(DeviceCommand::ApplySettings).await.unwrap(),
+            DeviceResult::Done
+        );
+        assert_eq!(
+            session
+                .execute(DeviceCommand::SendRaw("G21".into()))
+                .await
+                .unwrap(),
+            DeviceResult::Done
+        );
+        let outcome = session.execute(DeviceCommand::SendJob(job)).await.unwrap();
+        assert_eq!(outcome, DeviceResult::Job(JobOutcome::Completed));
+
+        app.restore_session(session);
+        assert!(app.is_connected());
+        app.disconnect().await.unwrap();
+        assert!(!app.is_connected());
+    }
+
+    #[test]
+    fn process_job_snapshot_and_apply_helpers() {
+        let mut app = app();
+        let job = app.process_job(
+            SourceInput::Text("中文".into()),
+            LayoutParams::Text(text_params()),
+        );
+        let artwork = job.layout().unwrap();
+        assert_eq!(artwork.stroke_count(), 2);
+
+        app.apply_artwork(artwork);
+        assert_eq!(app.state, SessionState::Preview);
+        assert!(app.toolpath.is_none() && app.last_gcode.is_none());
+
+        let current = app.artwork.clone().unwrap();
+        let (toolpath, gcode) = job.plan_and_emit(&current);
+        app.apply_export(toolpath, gcode);
+        assert!(app.toolpath.is_some());
+        assert!(app.last_gcode.as_deref().unwrap().contains("G21"));
+        assert_eq!(app.state, SessionState::Preview);
+
+        app.invalidate_toolpath();
+        assert!(app.toolpath.is_none() && app.last_gcode.is_none());
+    }
+
+    #[cfg(not(feature = "serial"))]
+    #[test]
+    fn serial_without_feature_reports_helpful_error() {
+        let err = list_serial_ports().unwrap_err().to_string();
+        assert!(err.contains("serial"), "{err}");
+        let mut app = app();
+        let err = app
+            .prepare_connect(ConnectTarget::Serial {
+                port: "COM99".into(),
+                baud: 115_200,
+                firmware: None,
+            })
+            .err()
+            .expect("未启用 serial 时打开串口应失败");
+        assert!(err.to_string().contains("serial"), "{err}");
+    }
+
+    #[cfg(feature = "serial")]
+    #[test]
+    fn serial_feature_lists_ports_and_rejects_missing_port() {
+        assert!(list_serial_ports().is_ok());
+        let mut app = app();
+        let err = app
+            .prepare_connect(ConnectTarget::Serial {
+                port: "COM_NOT_EXIST_999".into(),
+                baud: 115_200,
+                firmware: None,
+            })
+            .err()
+            .expect("不存在的端口应失败");
+        assert!(err.to_string().contains("打开串口"), "{err}");
     }
 }

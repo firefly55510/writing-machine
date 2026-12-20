@@ -35,14 +35,17 @@ mod serial_impl {
         pub fn open(port: &str, baud: u32) -> io::Result<Self> {
             let builder = tokio_serial::new(port, baud);
             let stream = tokio_serial::SerialStream::open(&builder)
-                .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
-            Ok(Self { stream, buf: Vec::new() })
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            Ok(Self {
+                stream,
+                buf: Vec::new(),
+            })
         }
 
         /// 枚举系统串口名（Windows 为 `COM3` 等，Linux 为 `/dev/ttyUSB0` 等）。
         pub fn available_ports() -> io::Result<Vec<String>> {
-            let ports = tokio_serial::available_ports()
-                .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+            let ports =
+                tokio_serial::available_ports().map_err(|e| io::Error::other(e.to_string()))?;
             Ok(ports.into_iter().map(|p| p.port_name).collect())
         }
     }

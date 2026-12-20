@@ -26,7 +26,11 @@ impl TableData {
             .filter(|l| !l.trim().is_empty())
             .map(|l| l.split(delim).map(|c| c.trim().to_string()).collect())
             .collect();
-        Self { rows, col_widths: None, row_heights: None }
+        Self {
+            rows,
+            col_widths: None,
+            row_heights: None,
+        }
     }
 
     pub fn cols(&self) -> usize {
@@ -43,7 +47,13 @@ pub fn layout_table(data: &TableData, params: &TableParams, font: &Gfont) -> Res
         return Err(Error::InvalidData("页面内容区尺寸无效".into()));
     }
     if data.rows.is_empty() {
-        return Ok(Artwork { pages: vec![Page { label: None, size: Size::new(template.width, template.height), strokes: Vec::new() }] });
+        return Ok(Artwork {
+            pages: vec![Page {
+                label: None,
+                size: Size::new(template.width, template.height),
+                strokes: Vec::new(),
+            }],
+        });
     }
     let gap = f64::from(params.cell_gap);
     let col_w: Vec<f64> = match &data.col_widths {
@@ -64,13 +74,15 @@ pub fn layout_table(data: &TableData, params: &TableParams, font: &Gfont) -> Res
     for (ri, row) in data.rows.iter().enumerate() {
         let h = row_h[ri];
         if page_has_content && y + h > template.top + content.height + 1e-6 {
-            pages.push(Page { label: None, size: Size::new(template.width, template.height), strokes: std::mem::take(&mut strokes) });
+            pages.push(Page {
+                label: None,
+                size: Size::new(template.width, template.height),
+                strokes: std::mem::take(&mut strokes),
+            });
             y = template.top;
-            page_has_content = false;
         }
         let mut x = template.left;
-        for ci in 0..cols {
-            let w = col_w[ci];
+        for (ci, &w) in col_w.iter().enumerate() {
             let text = row.get(ci).map(|s| s.as_str()).unwrap_or("");
             if !text.is_empty() {
                 let sub = PageTemplate {
@@ -94,7 +106,11 @@ pub fn layout_table(data: &TableData, params: &TableParams, font: &Gfont) -> Res
                 if let Ok(cell_art) = layout_text(text, &tp, font) {
                     if let Some(cell_page) = cell_art.pages.first() {
                         for s in &cell_page.strokes {
-                            let pts = s.points.iter().map(|p| Point::new(p.x + x, p.y + y)).collect();
+                            let pts = s
+                                .points
+                                .iter()
+                                .map(|p| Point::new(p.x + x, p.y + y))
+                                .collect();
                             strokes.push(Stroke::new(pts, s.closed));
                         }
                     }
@@ -108,13 +124,22 @@ pub fn layout_table(data: &TableData, params: &TableParams, font: &Gfont) -> Res
         y += h;
         page_has_content = true;
     }
-    pages.push(Page { label: None, size: Size::new(template.width, template.height), strokes });
+    pages.push(Page {
+        label: None,
+        size: Size::new(template.width, template.height),
+        strokes,
+    });
     Ok(Artwork { pages })
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> Stroke {
     Stroke::new(
-        vec![Point::new(x, y), Point::new(x + w, y), Point::new(x + w, y + h), Point::new(x, y + h)],
+        vec![
+            Point::new(x, y),
+            Point::new(x + w, y),
+            Point::new(x + w, y + h),
+            Point::new(x, y + h),
+        ],
         true,
     )
 }
@@ -126,13 +151,32 @@ mod tests {
     use wm_font::Glyph;
 
     fn font() -> Gfont {
-        let sq = |c: char| Glyph::from_raw(c, &[0.0f32, -10.0, 10.0, -10.0, 10.0, 0.0, 0.0, 0.0, 0.0, -10.0], &[0, 1, 1, 1, 1]);
-        Gfont::from_glyphs("demo", "演示", 100, vec![sq('中'), sq('文'), sq('甲'), sq('乙')])
+        let sq = |c: char| {
+            Glyph::from_raw(
+                c,
+                &[0.0f32, -10.0, 10.0, -10.0, 10.0, 0.0, 0.0, 0.0, 0.0, -10.0],
+                &[0, 1, 1, 1, 1],
+            )
+        };
+        Gfont::from_glyphs(
+            "demo",
+            "演示",
+            100,
+            vec![sq('中'), sq('文'), sq('甲'), sq('乙')],
+        )
     }
 
     fn params() -> TableParams {
         TableParams {
-            page: PageTemplate { width: 100.0, height: 100.0, left: 0.0, right: 0.0, top: 0.0, bottom: 0.0, rotation: 0.0 },
+            page: PageTemplate {
+                width: 100.0,
+                height: 100.0,
+                left: 0.0,
+                right: 0.0,
+                top: 0.0,
+                bottom: 0.0,
+                rotation: 0.0,
+            },
             cell_gap: 0.0,
             draw_grid: true,
             background_alpha: 1.0,

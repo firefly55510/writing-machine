@@ -6,6 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = []
+# 真实串口连接（`ConnectTarget::Serial` / `list_serial_ports`）
+serial = ["wm-machine/serial"]
+
 [dependencies]
 wm-core.workspace = true
 wm-gcode.workspace = true
@@ -15,4 +20,3 @@ wm-layout.workspace = true
 wm-font.workspace = true
 wm-render.workspace = true
 tokio.workspace = true
-tracing.workspace = true

@@ -33,8 +33,6 @@ pub enum Fault {
     LoseOk,
 }
 
-/// 应答超时测试用的读取：队列为空时返回 Pending 直到超时。
-
 // ---------------------------------------------------------------------------------------
 // Grbl
 // ---------------------------------------------------------------------------------------
@@ -206,7 +204,8 @@ impl MarlinSim {
     }
 
     fn firmware_line(&self) -> String {
-        "FIRMWARE_NAME:Marlin 2.0.9 (Dec 2021) SOURCE_CODE_URL:github.com/MarlinFirmware".to_string()
+        "FIRMWARE_NAME:Marlin 2.0.9 (Dec 2021) SOURCE_CODE_URL:github.com/MarlinFirmware"
+            .to_string()
     }
 
     fn handle_motion(&mut self, line: &str) {
@@ -308,7 +307,10 @@ pub struct KatSim {
 
 impl Default for KatSim {
     fn default() -> Self {
-        Self { inner: MarlinSim::new(), paper_ready: false }
+        Self {
+            inner: MarlinSim::new(),
+            paper_ready: false,
+        }
     }
 }
 
@@ -484,7 +486,10 @@ impl MockTransport {
             Fault::Error(msg) => vec![msg],
             Fault::Resend(n) => vec![format!("Resend: {n}")],
             Fault::Drop => Vec::new(),
-            Fault::LoseOk => responses.into_iter().filter(|l| !l.eq_ignore_ascii_case("ok")).collect(),
+            Fault::LoseOk => responses
+                .into_iter()
+                .filter(|l| !l.eq_ignore_ascii_case("ok"))
+                .collect(),
         }
     }
 }

@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 use wm_core::{Firmware, Point};
-use wm_gcode::{dialect_for, Dialect, DialectConfig, Toolpath};
 use wm_gcode::DeviceResponse;
+use wm_gcode::{dialect_for, Dialect, DialectConfig, Toolpath};
 
 use crate::event::{JobOutcome, MachineEvent};
 use crate::transport::Transport;
@@ -279,7 +279,11 @@ impl DeviceDriver {
         self.cancel.store(false, Ordering::SeqCst);
         self.detected_version = None;
         let firmware = self.dialect.firmware();
-        self.info = Some(FirmwareInfo { firmware, version: None, banner: None });
+        self.info = Some(FirmwareInfo {
+            firmware,
+            version: None,
+            banner: None,
+        });
 
         // 1) 若有复位字节（Grbl 0x18），写入并短暂收集开机横幅；超时视为无横幅。
         if let Some(bytes) = self.dialect.reset_bytes() {
@@ -310,13 +314,18 @@ impl DeviceDriver {
             if let Err(e) = self.send_and_wait(line).await {
                 self.state = DriverState::Failed;
                 return Err(match e {
-                    MachineError::Timeout => MachineError::Handshake(format!("等待握手应答超时: {line}")),
+                    MachineError::Timeout => {
+                        MachineError::Handshake(format!("等待握手应答超时: {line}"))
+                    }
                     other => other,
                 });
             }
         }
 
-        let version = self.detected_version.clone().or_else(|| self.dialect.version());
+        let version = self
+            .detected_version
+            .clone()
+            .or_else(|| self.dialect.version());
         if let Some(info) = self.info.as_mut() {
             info.version = version.clone();
             if info.banner.is_none() {
@@ -332,7 +341,10 @@ impl DeviceDriver {
         }
 
         self.state = DriverState::Ready;
-        self.emit(MachineEvent::Connected { firmware, version: version.clone() });
+        self.emit(MachineEvent::Connected {
+            firmware,
+            version: version.clone(),
+        });
         Ok(self.info.clone().expect("info set above"))
     }
 
@@ -430,7 +442,10 @@ impl DeviceDriver {
                 }
                 self.send_and_wait(&line).await?;
             }
-            self.emit(MachineEvent::Progress { sent: index + 1, total });
+            self.emit(MachineEvent::Progress {
+                sent: index + 1,
+                total,
+            });
         }
         Ok(JobOutcome::Completed)
     }
@@ -481,20 +496,26 @@ impl FirmwareDriver for DeviceDriver {
 pub fn extract_version(text: &str) -> Option<String> {
     let trimmed = text.trim();
     if let Some(rest) = trimmed.strip_prefix("Grbl") {
-        let token = rest.trim().split_whitespace().next().unwrap_or("");
+        let token = rest.split_whitespace().next().unwrap_or("");
         if !token.is_empty() {
             return Some(token.to_string());
         }
     }
     if trimmed.starts_with("EBB") {
         if let Some(pos) = trimmed.find("Version") {
-            let token = trimmed[pos + "Version".len()..].trim().split_whitespace().next().unwrap_or("");
+            let token = trimmed[pos + "Version".len()..]
+                .split_whitespace()
+                .next()
+                .unwrap_or("");
             if !token.is_empty() {
                 return Some(token.to_string());
             }
         }
     }
-    if trimmed.contains("FIRMWARE_NAME") || trimmed.starts_with("echo:Marlin") || trimmed.starts_with("Marlin") {
+    if trimmed.contains("FIRMWARE_NAME")
+        || trimmed.starts_with("echo:Marlin")
+        || trimmed.starts_with("Marlin")
+    {
         // 取首个形如 x.y.z 的数字段
         for token in trimmed.split(|c: char| !(c.is_ascii_digit() || c == '.')) {
             let parts: Vec<&str> = token.split('.').filter(|s| !s.is_empty()).collect();
@@ -520,7 +541,6 @@ mod tests {
     use super::*;
     use crate::event::MachineEvent;
     use crate::testing::{EbbSim, Fault, GrblSim, KatSim, MockTransport};
-    use tokio::sync::mpsc::error::TryRecvError;
     use tokio::sync::mpsc::unbounded_channel;
     use wm_core::{Artwork, Firmware, MachineProfile, Page, Size, Stroke};
     use wm_gcode::{plan, PlanOptions};
@@ -550,13 +570,20 @@ mod tests {
     }
 
     fn options(feed: u32, jog: u32) -> PlanOptions {
-        PlanOptions { feed_rate: feed, jog_speed: jog, ..PlanOptions::default() }
+        PlanOptions {
+            feed_rate: feed,
+            jog_speed: jog,
+            ..PlanOptions::default()
+        }
     }
 
     fn driver(
         transport: MockTransport,
         firmware: Firmware,
-    ) -> (DeviceDriver, tokio::sync::mpsc::UnboundedReceiver<MachineEvent>) {
+    ) -> (
+        DeviceDriver,
+        tokio::sync::mpsc::UnboundedReceiver<MachineEvent>,
+    ) {
         let (tx, rx) = unbounded_channel();
         let mut d = DeviceDriver::new(Box::new(transport), DialectConfig::new(profile(firmware)));
         d.set_timeout(Duration::from_millis(120));
@@ -566,11 +593,8 @@ mod tests {
 
     fn drain(rx: &mut tokio::sync::mpsc::UnboundedReceiver<MachineEvent>) -> Vec<MachineEvent> {
         let mut events = Vec::new();
-        loop {
-            match rx.try_recv() {
-                Ok(e) => events.push(e),
-                Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
-            }
+        while let Ok(e) = rx.try_recv() {
+            events.push(e);
         }
         events
     }
@@ -592,7 +616,11 @@ mod tests {
         let info = d.connect().await.unwrap();
         assert_eq!(info.firmware, Firmware::Grbl);
         assert_eq!(info.version.as_deref(), Some("1.1f"));
-        assert!(info.banner.as_deref().unwrap_or("").starts_with("Grbl 1.1f"));
+        assert!(info
+            .banner
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("Grbl 1.1f"));
         assert_eq!(d.state(), DriverState::Ready);
         assert_eq!(d.dialect().version().as_deref(), Some("1.1f"));
 
@@ -601,8 +629,12 @@ mod tests {
             e,
             MachineEvent::Connected { firmware: Firmware::Grbl, version: Some(v) } if v == "1.1f"
         )));
-        assert!(events.iter().any(|e| matches!(e, MachineEvent::Response(r) if r.starts_with("Grbl 1.1f"))));
-        assert!(events.iter().any(|e| matches!(e, MachineEvent::Response(r) if r.starts_with("$30="))));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, MachineEvent::Response(r) if r.starts_with("Grbl 1.1f"))));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, MachineEvent::Response(r) if r.starts_with("$30="))));
         let sent = sent_of(&events);
         assert_eq!(sent, vec!["$$", "$30=12000", "$31=18000", "$6=1"]);
     }
@@ -626,8 +658,14 @@ mod tests {
             .collect();
         assert_eq!(progress.len(), job.actions.len());
         assert_eq!(progress.first(), Some(&(1, job.actions.len())));
-        assert_eq!(progress.last(), Some(&(job.actions.len(), job.actions.len())));
-        assert_eq!(events.last(), Some(&MachineEvent::JobFinished(JobOutcome::Completed)));
+        assert_eq!(
+            progress.last(),
+            Some(&(job.actions.len(), job.actions.len()))
+        );
+        assert_eq!(
+            events.last(),
+            Some(&MachineEvent::JobFinished(JobOutcome::Completed))
+        );
 
         let sent = sent_of(&events);
         assert_eq!(
@@ -653,15 +691,25 @@ mod tests {
         d.connect().await.unwrap();
         let _ = drain(&mut rx);
         // 下一条写入的应答替换为 error:20
-        d.mock_transport_mut().unwrap().push_fault(Fault::Error("error:20".into()));
+        d.mock_transport_mut()
+            .unwrap()
+            .push_fault(Fault::Error("error:20".into()));
         let job = plan(&artwork(), &options(1000, 2000));
         let err = d.run_job(&job).await.unwrap_err();
-        assert!(matches!(err, MachineError::Device(ref m) if m == "error20"), "err={err:?}");
+        assert!(
+            matches!(err, MachineError::Device(ref m) if m == "error20"),
+            "err={err:?}"
+        );
         assert_eq!(d.state(), DriverState::Failed);
         let events = drain(&mut rx);
-        assert!(events.iter().any(|e| matches!(e, MachineEvent::Error(m) if m == "error20")));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, MachineEvent::Error(m) if m == "error20")));
         // 失败路径也必须上报 JobFinished，界面层才能复位状态
-        assert_eq!(events.last(), Some(&MachineEvent::JobFinished(JobOutcome::Failed)));
+        assert_eq!(
+            events.last(),
+            Some(&MachineEvent::JobFinished(JobOutcome::Failed))
+        );
     }
 
     #[tokio::test]
@@ -671,7 +719,10 @@ mod tests {
         transport.push_fault(Fault::Error("error:1".into()));
         let (mut d, _rx) = driver(transport, Firmware::Grbl);
         let err = d.connect().await.unwrap_err();
-        assert!(matches!(err, MachineError::Device(ref m) if m == "error1"), "err={err:?}");
+        assert!(
+            matches!(err, MachineError::Device(ref m) if m == "error1"),
+            "err={err:?}"
+        );
         assert_eq!(d.state(), DriverState::Failed);
     }
 
@@ -696,7 +747,7 @@ mod tests {
         let events = drain(&mut rx);
         let sent = sent_of(&events);
         assert_eq!(sent.iter().filter(|l| l.as_str() == "M115").count(), 2);
-        assert!(events.iter().any(|e| *e == MachineEvent::Resend(5)));
+        assert!(events.contains(&MachineEvent::Resend(5)));
     }
 
     #[tokio::test]
@@ -708,7 +759,10 @@ mod tests {
         let (mut d, _rx) = driver(transport, Firmware::Marlin);
         let err = d.connect().await.unwrap_err();
         let msg = format!("{err:?}");
-        assert!(matches!(&err, MachineError::Device(m) if m.contains("重发次数")), "err={msg}");
+        assert!(
+            matches!(&err, MachineError::Device(m) if m.contains("重发次数")),
+            "err={msg}"
+        );
     }
 
     #[tokio::test]
@@ -720,10 +774,7 @@ mod tests {
         assert_eq!(d.run_job(&job).await.unwrap(), JobOutcome::Completed);
         let events = drain(&mut rx);
         let sent = sent_of(&events);
-        assert_eq!(
-            sent.first().map(|s| s.as_str()),
-            Some("G21")
-        );
+        assert_eq!(sent.first().map(|s| s.as_str()), Some("G21"));
         assert!(sent.contains(&"M280P0S18000".to_string()));
         assert!(sent.contains(&"G1 X30.000Y40.000F1000".to_string()));
         assert!(sent.contains(&"M280P0S12000".to_string()));
@@ -786,7 +837,10 @@ mod tests {
             pages: vec![Page {
                 label: None,
                 size: Size::new(100.0, 100.0),
-                strokes: vec![Stroke::new(vec![Point::new(5.0, 5.0), Point::new(5.0, 5.0)], false)],
+                strokes: vec![Stroke::new(
+                    vec![Point::new(5.0, 5.0), Point::new(5.0, 5.0)],
+                    false,
+                )],
             }],
         };
         let job = plan(&art, &options(600, 1200));
@@ -802,10 +856,14 @@ mod tests {
         assert_eq!(info.firmware, Firmware::Kat);
         assert_eq!(info.version.as_deref(), Some("2.0.9"));
         let events = drain(&mut rx);
-        assert!(events.iter().any(|e| matches!(e, MachineEvent::Info(s) if s.contains("K_AT"))));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, MachineEvent::Info(s) if s.contains("K_AT"))));
         d.send_raw("M998").await.unwrap();
         let events = drain(&mut rx);
-        assert!(events.iter().any(|e| matches!(e, MachineEvent::Info(s) if s == "paper ready")));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, MachineEvent::Info(s) if s == "paper ready")));
         let sim = d.mock_transport_mut().unwrap().sim_as::<KatSim>().unwrap();
         assert!(sim.paper_ready);
     }
@@ -822,7 +880,10 @@ mod tests {
         assert_eq!(outcome, JobOutcome::Cancelled);
         assert_eq!(d.state(), DriverState::Ready);
         let events = drain(&mut rx);
-        assert_eq!(events.last(), Some(&MachineEvent::JobFinished(JobOutcome::Cancelled)));
+        assert_eq!(
+            events.last(),
+            Some(&MachineEvent::JobFinished(JobOutcome::Cancelled))
+        );
         let sent = sent_of(&events);
         // 取消前仅发出程序开始段，取消后只补一次抬笔 M5，无任何运动指令
         assert_eq!(sent, vec!["G21", "G90", "F1000", "M5", "M5"]);
@@ -848,7 +909,13 @@ mod tests {
         let sent = sent_of(&events);
         assert_eq!(
             sent,
-            vec!["G90G0 X0Y0", "$J=G21G91X1Y-2Z0F500", "$30=12000", "$31=18000", "$6=1"]
+            vec![
+                "G90G0 X0Y0",
+                "$J=G21G91X1Y-2Z0F500",
+                "$30=12000",
+                "$31=18000",
+                "$6=1"
+            ]
         );
         let sim = d.mock_transport_mut().unwrap().sim_as::<GrblSim>().unwrap();
         assert_eq!(sim.pos, Point::new(1.0, -2.0));
@@ -864,19 +931,34 @@ mod tests {
         let events = drain(&mut rx);
         assert_eq!(events, vec![MachineEvent::Disconnected]);
         let job = plan(&artwork(), &PlanOptions::default());
-        assert!(matches!(d.run_job(&job).await.unwrap_err(), MachineError::NotConnected));
+        assert!(matches!(
+            d.run_job(&job).await.unwrap_err(),
+            MachineError::NotConnected
+        ));
     }
 
     #[test]
     fn version_extraction_variants() {
-        assert_eq!(extract_version("Grbl 1.1f ['$' for help]").as_deref(), Some("1.1f"));
-        assert_eq!(extract_version("Grbl 0.9j ['$' for help]").as_deref(), Some("0.9j"));
-        assert_eq!(extract_version("EBB Version 3.0.2").as_deref(), Some("3.0.2"));
+        assert_eq!(
+            extract_version("Grbl 1.1f ['$' for help]").as_deref(),
+            Some("1.1f")
+        );
+        assert_eq!(
+            extract_version("Grbl 0.9j ['$' for help]").as_deref(),
+            Some("0.9j")
+        );
+        assert_eq!(
+            extract_version("EBB Version 3.0.2").as_deref(),
+            Some("3.0.2")
+        );
         assert_eq!(
             extract_version("FIRMWARE_NAME:Marlin 2.0.9 (Dec 2021) SOURCE_CODE_URL:x").as_deref(),
             Some("2.0.9")
         );
-        assert_eq!(extract_version("echo:Marlin 1.1.9").as_deref(), Some("1.1.9"));
+        assert_eq!(
+            extract_version("echo:Marlin 1.1.9").as_deref(),
+            Some("1.1.9")
+        );
         assert_eq!(extract_version("$30=12000"), None);
     }
 
@@ -927,6 +1009,9 @@ mod tests {
         let job = plan(&artwork(), &options(600, 1200));
         assert_eq!(d.run_job(&job).await.unwrap(), JobOutcome::Completed);
         let events = drain(&mut rx);
-        assert_eq!(events.last(), Some(&MachineEvent::JobFinished(JobOutcome::Completed)));
+        assert_eq!(
+            events.last(),
+            Some(&MachineEvent::JobFinished(JobOutcome::Completed))
+        );
     }
 }

@@ -74,13 +74,19 @@ impl BBox {
     }
 
     pub fn center(&self) -> Point {
-        Point::new((self.min.x + self.max.x) / 2.0, (self.min.y + self.max.y) / 2.0)
+        Point::new(
+            (self.min.x + self.max.x) / 2.0,
+            (self.min.y + self.max.y) / 2.0,
+        )
     }
 }
 
 /// 折线长度（mm）。
 pub fn length(points: &[Point]) -> f64 {
-    points.windows(2).map(|pair| pair[0].distance(pair[1])).sum()
+    points
+        .windows(2)
+        .map(|pair| pair[0].distance(pair[1]))
+        .sum()
 }
 
 /// 相似变换（缩放、旋转、平移）；`rotate_deg` 为角度制。
@@ -93,7 +99,11 @@ pub struct Transform {
 
 impl Default for Transform {
     fn default() -> Self {
-        Self { scale: 1.0, rotate_deg: 0.0, translate: Point::ZERO }
+        Self {
+            scale: 1.0,
+            rotate_deg: 0.0,
+            translate: Point::ZERO,
+        }
     }
 }
 
@@ -200,7 +210,10 @@ pub fn resample(points: &[Point], max_step: f64) -> Vec<Point> {
 }
 
 /// 把折线按「断开点」拆成若干子折线：`true` 表示此处断开（新起一条）。
-pub fn split_where(points: &[Point], mut split_here: impl FnMut(usize, Point) -> bool) -> Vec<Vec<Point>> {
+pub fn split_where(
+    points: &[Point],
+    mut split_here: impl FnMut(usize, Point) -> bool,
+) -> Vec<Vec<Point>> {
     let mut parts: Vec<Vec<Point>> = Vec::new();
     let mut current: Vec<Point> = Vec::new();
     for (idx, &p) in points.iter().enumerate() {
@@ -219,7 +232,7 @@ pub fn split_where(points: &[Point], mut split_here: impl FnMut(usize, Point) ->
 pub fn dedup(points: &[Point], eps: f64) -> Vec<Point> {
     let mut out: Vec<Point> = Vec::with_capacity(points.len());
     for &p in points {
-        if out.last().map_or(true, |last| last.distance(p) > eps) {
+        if out.last().is_none_or(|last| last.distance(p) > eps) {
             out.push(p);
         }
     }
@@ -258,13 +271,23 @@ pub fn remove_collinear(points: &[Point], angle_deg: f64) -> Vec<Point> {
 ///
 /// `vertical = false` 横向扫描（原 `c()`），`true` 竖向扫描（原 `d()`）。
 /// 输出折线坐标单位为 px（调用方负责换算到 mm）。
-pub fn scanlines(mask: &[u8], width: usize, height: usize, step: usize, vertical: bool) -> Vec<Polyline> {
+pub fn scanlines(
+    mask: &[u8],
+    width: usize,
+    height: usize,
+    step: usize,
+    vertical: bool,
+) -> Vec<Polyline> {
     let step = step.max(1);
     let mut out: Vec<Polyline> = Vec::new();
     if width == 0 || height == 0 || mask.len() < width * height {
         return out;
     }
-    let (outer, inner) = if vertical { (width, height) } else { (height, width) };
+    let (outer, inner) = if vertical {
+        (width, height)
+    } else {
+        (height, width)
+    };
     let at = |line: usize, pos: usize| -> bool {
         let (x, y) = if vertical { (line, pos) } else { (pos, line) };
         mask[y * width + x] == 1
@@ -282,7 +305,11 @@ pub fn scanlines(mask: &[u8], width: usize, height: usize, step: usize, vertical
                     start = Some(pos);
                 }
             } else if let Some(s) = start.take() {
-                let e = if reverse { pos + 1 } else { pos.saturating_sub(1) };
+                let e = if reverse {
+                    pos + 1
+                } else {
+                    pos.saturating_sub(1)
+                };
                 out.push(segment(s, e, line, vertical));
             }
         }
@@ -299,11 +326,20 @@ pub fn scanlines(mask: &[u8], width: usize, height: usize, step: usize, vertical
 
 fn segment(a: usize, b: usize, line: usize, vertical: bool) -> Polyline {
     let (p, q) = if vertical {
-        (Point::new(line as f64, a as f64), Point::new(line as f64, b as f64))
+        (
+            Point::new(line as f64, a as f64),
+            Point::new(line as f64, b as f64),
+        )
     } else {
-        (Point::new(a as f64, line as f64), Point::new(b as f64, line as f64))
+        (
+            Point::new(a as f64, line as f64),
+            Point::new(b as f64, line as f64),
+        )
     };
-    Polyline { points: vec![p, q], closed: false }
+    Polyline {
+        points: vec![p, q],
+        closed: false,
+    }
 }
 
 /// 按偶奇规则把若干闭合折线填充为二值掩膜（`1` = 内部），用于「实心图」流程：
@@ -365,7 +401,13 @@ pub fn place_on_page(polylines: &[Polyline], page: &PageTemplate) -> Result<Artw
     }
     let size = Size::new(page.width, page.height);
     let Some(bbox) = BBox::from_polylines(polylines) else {
-        return Ok(Artwork { pages: vec![Page { label: None, size, strokes: Vec::new() }] });
+        return Ok(Artwork {
+            pages: vec![Page {
+                label: None,
+                size,
+                strokes: Vec::new(),
+            }],
+        });
     };
     let bw = (bbox.max.x - bbox.min.x).max(1e-9);
     let bh = (bbox.max.y - bbox.min.y).max(1e-9);
@@ -377,12 +419,21 @@ pub fn place_on_page(polylines: &[Polyline], page: &PageTemplate) -> Result<Artw
         .filter(|l| l.points.len() >= 2)
         .map(|l| {
             Stroke::new(
-                l.points.iter().map(|p| Point::new(ox + p.x * scale, oy + p.y * scale)).collect(),
+                l.points
+                    .iter()
+                    .map(|p| Point::new(ox + p.x * scale, oy + p.y * scale))
+                    .collect(),
                 l.closed,
             )
         })
         .collect();
-    Ok(Artwork { pages: vec![Page { label: None, size, strokes }] })
+    Ok(Artwork {
+        pages: vec![Page {
+            label: None,
+            size,
+            strokes,
+        }],
+    })
 }
 
 #[cfg(test)]
@@ -391,7 +442,11 @@ mod tests {
 
     #[test]
     fn length_of_polyline() {
-        let points = [Point::new(0.0, 0.0), Point::new(3.0, 4.0), Point::new(3.0, 5.0)];
+        let points = [
+            Point::new(0.0, 0.0),
+            Point::new(3.0, 4.0),
+            Point::new(3.0, 5.0),
+        ];
         assert!((length(&points) - 6.0).abs() < 1e-9);
     }
 
@@ -409,16 +464,30 @@ mod tests {
             Point::new(10.0, 10.0),
         ];
         let out = simplify(&pts, 0.3);
-        assert_eq!(out, vec![Point::new(0.0, 0.0), Point::new(10.0, 0.0), Point::new(10.0, 10.0)]);
+        assert_eq!(
+            out,
+            vec![
+                Point::new(0.0, 0.0),
+                Point::new(10.0, 0.0),
+                Point::new(10.0, 10.0)
+            ]
+        );
         // 容差足够大时只剩首尾
-        assert_eq!(simplify(&pts, 50.0), vec![Point::new(0.0, 0.0), Point::new(10.0, 10.0)]);
+        assert_eq!(
+            simplify(&pts, 50.0),
+            vec![Point::new(0.0, 0.0), Point::new(10.0, 10.0)]
+        );
     }
 
     #[test]
     fn rdp_noop_on_short_or_zero_tolerance() {
         let pts = vec![Point::new(0.0, 0.0), Point::new(1.0, 1.0)];
         assert_eq!(simplify(&pts, 1.0), pts);
-        let pts3 = vec![Point::new(0.0, 0.0), Point::new(1.0, 0.2), Point::new(2.0, 0.0)];
+        let pts3 = vec![
+            Point::new(0.0, 0.0),
+            Point::new(1.0, 0.2),
+            Point::new(2.0, 0.0),
+        ];
         assert_eq!(simplify(&pts3, 0.0), pts3);
     }
 
@@ -454,7 +523,14 @@ mod tests {
             Point::new(2.0, 1.0),
         ];
         let out = remove_collinear(&pts, 1.0);
-        assert_eq!(out, vec![Point::new(0.0, 0.0), Point::new(2.0, 0.0), Point::new(2.0, 1.0)]);
+        assert_eq!(
+            out,
+            vec![
+                Point::new(0.0, 0.0),
+                Point::new(2.0, 0.0),
+                Point::new(2.0, 1.0)
+            ]
+        );
     }
 
     #[test]
@@ -468,9 +544,15 @@ mod tests {
         let out = scanlines(&mask, 4, 4, 2, false);
         assert_eq!(out.len(), 2);
         // 第 0 行正向：起点 1，终点 2（最后一个墨迹像素）
-        assert_eq!(out[0].points, vec![Point::new(1.0, 0.0), Point::new(2.0, 0.0)]);
+        assert_eq!(
+            out[0].points,
+            vec![Point::new(1.0, 0.0), Point::new(2.0, 0.0)]
+        );
         // 第 2 行反向：起点 1，终点 0
-        assert_eq!(out[1].points, vec![Point::new(1.0, 2.0), Point::new(0.0, 2.0)]);
+        assert_eq!(
+            out[1].points,
+            vec![Point::new(1.0, 2.0), Point::new(0.0, 2.0)]
+        );
         let vert = scanlines(&mask, 4, 4, 1, true);
         assert!(!vert.is_empty());
     }
@@ -497,7 +579,7 @@ mod tests {
         };
         let mask = fill_polylines_evenodd(&[outer, hole], 10, 10);
         assert_eq!(mask[5 * 10 + 5], 0); // 洞内
-        assert_eq!(mask[1 * 10 + 1], 1); // 洞外
+        assert_eq!(mask[11], 1); // 洞外
         assert_eq!(mask[5 * 10 + 1], 1);
     }
 }

@@ -4,9 +4,10 @@
 面向写字机 / 笔式绘图机的导入、排版、路径规划、G-code 与设备指令生成、串口控制与桌面界面。
 
 > **当前阶段：M0–M5 主线 + 十标签页 GUI 已实现**。文字/字库/格子/表格/誊写模板排版、图像四模式（边缘/细化/波浪/扫描线）、
-> SVG/DXF 矢量导入、DOCX/XLSX 红字抽取 → 路径规划 → 四方言 G-code/指令（Grbl / Marlin / K_AT / EBB）→
-> 预览渲染 → 协议仿真器 / 串口驱动 → CLI 与深色主题桌面工作台全部打通；`cargo test --workspace` 133 项单测全绿，
+> SVG/DXF 矢量导入（**PDF 导入暂未支持**）、DOCX/XLSX 红字抽取 → 路径规划 → 四方言 G-code/指令（Grbl / Marlin / K_AT / EBB）→
+> 预览渲染 → 协议仿真器 / 串口驱动 → CLI 与深色主题桌面工作台全部打通；`cargo test --workspace` 152 项单测全绿，
 > `wm selfcheck` 20 项全 `[ok]`，`tools/serial_verify.sh` 四固件 PTY 回环握手全通过（未接实机）。
+> `wm-cloud` 为未实现的占位 crate（默认关闭），不应当作已完成功能使用。
 > 各 crate 的详细实现状态、与 Java 原版对齐的细节和剩余缺口见 **[docs/implementation-status.md](docs/implementation-status.md)**，
 > 串口验证见 **[docs/serial-verification.md](docs/serial-verification.md)**。
 
@@ -47,14 +48,14 @@ writing-machine/
     ├── wm-geometry         2D 路径/变换/简化/扫描线等几何运算
     ├── wm-font             .gfont 解析与字形轮廓、字库管理
     ├── wm-raster           位图 → 矢量（边缘/细化/波浪线/扫描线）
-    ├── wm-vector           SVG / DXF / PDF 导入
+    ├── wm-vector           SVG / DXF 导入（PDF 暂未支持）
     ├── wm-doc              DOCX / XLSX / 文本抽取
     ├── wm-layout           排版、分页、模板 → Artwork
     ├── wm-gcode            Toolpath 规划、固件方言（Grbl/Marlin/EBB/KAT）
     ├── wm-machine          传输、驱动状态机、作业流式下发
     ├── wm-storage          配置、JSON 持久化、旧数据迁移
     ├── wm-render           预览栅格化与路径细分
-    ├── wm-cloud            可选云端字体/更新（feature = cloud，默认关）
+    ├── wm-cloud            云端占位（未实现；feature = cloud，默认关）
     ├── wm-app              用例编排、会话状态、事件总线
     ├── wm-cli              命令行 `wm`
     └── wm-gui              eframe/egui 桌面应用
@@ -62,10 +63,10 @@ writing-machine/
 
 ## 快速开始
 
-需要 Rust 1.80+（开发验证使用 rustc 1.100.1）。
+需要 Rust 1.82+（开发验证使用 rustc 1.100.1）。
 
 ```bash
-cargo test  --workspace                    # 133 项单测
+cargo test  --workspace                    # 152 项单测
 cargo build --workspace                    # target/debug/wm 与 target/debug/wm-gui
 cargo build -p wm-cli --features serial    # 启用真实串口 wm send
 cargo run -p wm-cli -- version
@@ -100,3 +101,10 @@ wm-gui                                                      # 桌面工作台（
 ## 非目标
 
 不移植原程序的类加密、授权校验、加密狗等发布保护层；详见 `docs/architecture.md` §1.2。
+
+## 许可证与第三方资源
+
+本仓库代码为专有软件（Proprietary，All rights reserved），见 [LICENSE](LICENSE)。
+
+- `gcodeFonts` 字库目录不随仓库分发，需自行从合法来源获取后在软件中指定；字库的授权不在本仓库范围内。
+- 本项目是原「奎享雕刻」Java 程序的 Rust 重写，原程序及其资源的权利归各自权利人所有。

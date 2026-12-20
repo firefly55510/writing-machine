@@ -72,7 +72,12 @@ fn legacy_to_profile(data: LegacyMachineData) -> Option<MachineProfile> {
         .firmware
         .clone()
         .or(data.machine_type.clone())
-        .or_else(|| data.rest.get("type").and_then(|v| v.as_str()).map(str::to_string))?;
+        .or_else(|| {
+            data.rest
+                .get("type")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })?;
     let firmware = Firmware::parse(&raw)?;
     let mut profile = MachineProfile::for_firmware(firmware);
     if let Some(name) = data.name {
@@ -127,10 +132,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("wm-legacy-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut settings = AppSettings::default();
-        settings.feed_rate = 1800;
-        settings.offset_x = 1.5;
-        std::fs::write(dir.join("settings.json"), serde_json::to_string(&settings).unwrap()).unwrap();
+        let settings = AppSettings {
+            feed_rate: 1800,
+            offset_x: 1.5,
+            ..Default::default()
+        };
+        std::fs::write(
+            dir.join("settings.json"),
+            serde_json::to_string(&settings).unwrap(),
+        )
+        .unwrap();
         let machines = vec![LegacyMachineData {
             name: Some("EBB-1".into()),
             firmware: Some("ebb".into()),
@@ -138,7 +149,11 @@ mod tests {
             baud: Some(9600),
             ..Default::default()
         }];
-        std::fs::write(dir.join("machines.json"), serde_json::to_string(&machines).unwrap()).unwrap();
+        std::fs::write(
+            dir.join("machines.json"),
+            serde_json::to_string(&machines).unwrap(),
+        )
+        .unwrap();
 
         let loaded = read_legacy_settings(&dir).unwrap().unwrap();
         assert_eq!(loaded.feed_rate, 1800);

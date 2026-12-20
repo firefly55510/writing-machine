@@ -6,14 +6,14 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = ["serial"]
+# 真实串口连接（透传 wm-app/serial）
+serial = ["wm-app/serial"]
+
 [dependencies]
 wm-core.workspace = true
 wm-app.workspace = true
-wm-render.workspace = true
-wm-machine.workspace = true
-wm-storage.workspace = true
-wm-layout.workspace = true
-wm-font.workspace = true
 tokio.workspace = true
 eframe = "0.31"
 egui = "0.31"

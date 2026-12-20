@@ -84,7 +84,10 @@ impl Origin {
 
     /// 页面原点相对页面左上角（渲染坐标系）的水平/垂直偏移方向。
     pub fn mirror(self) -> (bool, bool) {
-        (matches!(self, Origin::TopRight | Origin::BottomRight), matches!(self, Origin::BottomLeft | Origin::BottomRight))
+        (
+            matches!(self, Origin::TopRight | Origin::BottomRight),
+            matches!(self, Origin::BottomLeft | Origin::BottomRight),
+        )
     }
 }
 
@@ -102,7 +105,12 @@ pub struct CoordTransform {
 
 impl Default for CoordTransform {
     fn default() -> Self {
-        Self { swap_xy: false, invert_x: false, invert_y: false, origin: Origin::TopLeft }
+        Self {
+            swap_xy: false,
+            invert_x: false,
+            invert_y: false,
+            origin: Origin::TopLeft,
+        }
     }
 }
 
@@ -200,7 +208,10 @@ impl Default for MachineProfile {
 impl MachineProfile {
     /// 按固件给出与原 `default.properties` 一致的基础默认值。
     pub fn for_firmware(firmware: Firmware) -> Self {
-        let mut profile = Self { firmware, ..Self::default() };
+        let mut profile = Self {
+            firmware,
+            ..Self::default()
+        };
         match firmware {
             Firmware::Ebb => {
                 profile.pen_up_pos = 12_000;

@@ -34,7 +34,11 @@ impl ExtractedDoc {
 
     /// 红字段落文本（原 DOCX 导入规则）。
     pub fn red_paragraphs(&self) -> Vec<String> {
-        self.paragraphs.iter().filter(|p| p.red).map(|p| p.text.clone()).collect()
+        self.paragraphs
+            .iter()
+            .filter(|p| p.red)
+            .map(|p| p.text.clone())
+            .collect()
     }
 
     /// 把第一个表格转为文本网格（`red_only` 时仅保留红字段落）。
@@ -57,11 +61,19 @@ pub fn extract_bytes(name: &str, bytes: &[u8]) -> Result<ExtractedDoc> {
         "txt" | "md" | "" => {
             let text = String::from_utf8_lossy(bytes);
             Ok(ExtractedDoc {
-                paragraphs: text.lines().map(|l| Paragraph { text: l.to_string(), red: false }).collect(),
+                paragraphs: text
+                    .lines()
+                    .map(|l| Paragraph {
+                        text: l.to_string(),
+                        red: false,
+                    })
+                    .collect(),
                 ..Default::default()
             })
         }
-        other => Err(Error::UnsupportedFormat(format!("文档抽取不支持的扩展名: {other}（支持 docx/xlsx/txt）"))),
+        other => Err(Error::UnsupportedFormat(format!(
+            "文档抽取不支持的扩展名: {other}（支持 docx/xlsx/txt）"
+        ))),
     }
 }
 
@@ -85,7 +97,9 @@ pub(crate) fn is_pure_red(rgb: &str) -> bool {
     if hex.len() != 6 {
         return false;
     }
-    let Ok(v) = u32::from_str_radix(hex, 16) else { return false };
+    let Ok(v) = u32::from_str_radix(hex, 16) else {
+        return false;
+    };
     let r = (v >> 16) & 0xFF;
     let g = (v >> 8) & 0xFF;
     let b = v & 0xFF;

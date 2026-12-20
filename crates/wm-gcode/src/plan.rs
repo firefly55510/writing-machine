@@ -47,7 +47,9 @@ pub fn plan(artwork: &Artwork, options: &PlanOptions) -> Toolpath {
         let page_size = page.size;
         let map = |p: Point| options.transform.apply_page(p, page_size);
         for stroke in &page.strokes {
-            let Some(&first) = stroke.points.first() else { continue };
+            let Some(&first) = stroke.points.first() else {
+                continue;
+            };
 
             actions.push(Action::PenUp);
             actions.push(Action::Rapid { to: map(first) });
@@ -55,10 +57,16 @@ pub fn plan(artwork: &Artwork, options: &PlanOptions) -> Toolpath {
 
             let feed = stroke.feed_override.unwrap_or(options.feed_rate);
             for &point in stroke.points.iter().skip(1) {
-                actions.push(Action::Linear { to: map(point), feed });
+                actions.push(Action::Linear {
+                    to: map(point),
+                    feed,
+                });
             }
             if stroke.closed {
-                actions.push(Action::Linear { to: map(first), feed });
+                actions.push(Action::Linear {
+                    to: map(first),
+                    feed,
+                });
             }
         }
     }
@@ -78,7 +86,11 @@ mod tests {
                 label: None,
                 size: Size::new(209.0, 296.0),
                 strokes: vec![Stroke::new(
-                    vec![Point::new(0.0, 0.0), Point::new(10.0, 0.0), Point::new(10.0, 5.0)],
+                    vec![
+                        Point::new(0.0, 0.0),
+                        Point::new(10.0, 0.0),
+                        Point::new(10.0, 5.0),
+                    ],
                     true,
                 )],
             }],
@@ -97,7 +109,13 @@ mod tests {
             .collect();
 
         assert_eq!(kinds, vec!["up", "rapid", "down", "line", "line", "line"]);
-        assert_eq!(toolpath.actions.last(), Some(&Action::Linear { to: Point::new(0.0, 0.0), feed: 1500 }));
+        assert_eq!(
+            toolpath.actions.last(),
+            Some(&Action::Linear {
+                to: Point::new(0.0, 0.0),
+                feed: 1500
+            })
+        );
     }
 
     #[test]
@@ -113,12 +131,21 @@ mod tests {
         let mut options = PlanOptions::default();
         options.transform.origin = Origin::BottomRight;
         let tp = plan(&artwork, &options);
-        let Some(Action::Rapid { to }) = tp.actions.get(1) else { panic!("expect rapid") };
+        let Some(Action::Rapid { to }) = tp.actions.get(1) else {
+            panic!("expect rapid")
+        };
         assert_eq!(*to, Point::new(90.0, 180.0));
 
-        options.transform = CoordTransform { swap_xy: true, invert_x: false, invert_y: true, origin: Origin::TopLeft };
+        options.transform = CoordTransform {
+            swap_xy: true,
+            invert_x: false,
+            invert_y: true,
+            origin: Origin::TopLeft,
+        };
         let tp = plan(&artwork, &options);
-        let Some(Action::Rapid { to }) = tp.actions.get(1) else { panic!("expect rapid") };
+        let Some(Action::Rapid { to }) = tp.actions.get(1) else {
+            panic!("expect rapid")
+        };
         assert_eq!(*to, Point::new(20.0, -10.0));
     }
 }

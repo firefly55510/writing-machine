@@ -37,7 +37,11 @@ pub fn import_bytes(name: &str, bytes: &[u8], params: &VectorParams) -> Result<A
                 "PDF 导入暂未支持：请先将 PDF 页导出为图片后走边缘图/单线字流程".into(),
             ))
         }
-        other => return Err(Error::UnsupportedFormat(format!("矢量导入不支持的扩展名: {other}"))),
+        other => {
+            return Err(Error::UnsupportedFormat(format!(
+                "矢量导入不支持的扩展名: {other}"
+            )))
+        }
     };
     place_on_page(&lines, &params.page)
 }
@@ -68,7 +72,8 @@ mod tests {
 
     #[test]
     fn dxf_dispatch() {
-        let dxf = b"0\nSECTION\n2\nENTITIES\n0\nLINE\n10\n0\n20\n0\n11\n10\n21\n10\n0\nENDSEC\n0\nEOF\n";
+        let dxf =
+            b"0\nSECTION\n2\nENTITIES\n0\nLINE\n10\n0\n20\n0\n11\n10\n21\n10\n0\nENDSEC\n0\nEOF\n";
         let art = import_bytes("b.dxf", dxf, &VectorParams::default()).unwrap();
         assert_eq!(art.pages[0].strokes.len(), 1);
     }

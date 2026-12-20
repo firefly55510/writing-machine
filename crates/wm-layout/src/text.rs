@@ -16,8 +16,8 @@
 //! 差异：原实现以像素（`mm2px`）运算后在导出时换回 mm；本引擎直接用 mm，数值等价。
 //! 原实现一个页面排满后停止（返回已消费的字符下标，由上层续排）；本引擎自动分页为多个 [`Page`]。
 
-use wm_core::{Align, Artwork, Page, PageTemplate, Point, Result, Size, Stroke, TextParams};
 use wm_core::Error;
+use wm_core::{Align, Artwork, Page, PageTemplate, Point, Result, Size, Stroke, TextParams};
 use wm_font::metrics::place_glyph;
 use wm_font::Gfont;
 
@@ -105,8 +105,16 @@ pub fn layout_text_with(text: &str, params: &TextParams, fonts: &[&Gfont]) -> Re
         .map(|font| {
             let fs = font.font_size;
             let usable = fs > 0;
-            let scale = if usable { row_height / f64::from(fs) * size_pct } else { 0.0 };
-            FontRef { font, scale, usable }
+            let scale = if usable {
+                row_height / f64::from(fs) * size_pct
+            } else {
+                0.0
+            };
+            FontRef {
+                font,
+                scale,
+                usable,
+            }
         })
         .collect();
 
@@ -115,29 +123,46 @@ pub fn layout_text_with(text: &str, params: &TextParams, fonts: &[&Gfont]) -> Re
 
     let mut pages: Vec<Page> = Vec::new();
     let mut page_lines: Vec<Line> = Vec::new();
-    let mut current = Line { row: 0, items: Vec::new(), width: 0.0 };
-    let mut chars = text.chars().peekable();
+    let mut current = Line {
+        row: 0,
+        items: Vec::new(),
+        width: 0.0,
+    };
+    let chars = text.chars();
     let mut prev_char: Option<char> = None;
 
     // 行游标：当前行内已占用的前进量（含缩进）。
     let first_indent = f64::from(params.first_line_indent).max(0.0);
     let hang_indent = f64::from(params.hanging_indent).max(0.0);
-    let indent_for = |row: usize| -> f64 { if row == 0 { first_indent } else { hang_indent } };
+    let indent_for = |row: usize| -> f64 {
+        if row == 0 {
+            first_indent
+        } else {
+            hang_indent
+        }
+    };
     let mut x = indent_for(0);
 
-    while let Some(ch) = chars.next() {
+    for ch in chars {
         if ch == '\r' {
             continue;
         }
         if ch == '\n' {
             // 显式换行：结束当前行
-            let finished = std::mem::replace(&mut current, Line::default());
+            let finished = std::mem::take(&mut current);
             page_lines.push(finished);
             prev_char = Some(ch);
             // 检查是否需要翻页：新行行号 = 已收集行数（含空行）
             let next_row = page_lines.len();
             if next_row >= rows {
-                pages.push(build_page(template, params, content_width, row_height, &font_refs, &page_lines));
+                pages.push(build_page(
+                    template,
+                    params,
+                    content_width,
+                    row_height,
+                    &font_refs,
+                    &page_lines,
+                ));
                 page_lines.clear();
             }
             current.row = page_lines.len();
@@ -173,13 +198,20 @@ pub fn layout_text_with(text: &str, params: &TextParams, fonts: &[&Gfont]) -> Re
         let cell = advance + spacing;
 
         // 换行判断：超出行宽且当前/前一个字不是行尾禁则标点
-        let prev_is_tail = prev_char.map_or(false, is_tail_forbidden);
+        let prev_is_tail = prev_char.is_some_and(is_tail_forbidden);
         let wrap_forbidden = is_tail_forbidden(ch) || prev_is_tail;
         if !wrap_forbidden && x + cell > content_width && !current.items.is_empty() {
-            let finished = std::mem::replace(&mut current, Line::default());
+            let finished = std::mem::take(&mut current);
             page_lines.push(finished);
             if page_lines.len() >= rows {
-                pages.push(build_page(template, params, content_width, row_height, &font_refs, &page_lines));
+                pages.push(build_page(
+                    template,
+                    params,
+                    content_width,
+                    row_height,
+                    &font_refs,
+                    &page_lines,
+                ));
                 page_lines.clear();
             }
             current.row = page_lines.len();
@@ -187,7 +219,12 @@ pub fn layout_text_with(text: &str, params: &TextParams, fonts: &[&Gfont]) -> Re
         }
 
         if let Some((fi, gi, _, lb)) = &found {
-            current.items.push(Item { font_index: *fi, glyph_index: *gi, x, left_bearing: *lb });
+            current.items.push(Item {
+                font_index: *fi,
+                glyph_index: *gi,
+                x,
+                left_bearing: *lb,
+            });
         }
         x += cell;
         current.width = x;
@@ -199,7 +236,14 @@ pub fn layout_text_with(text: &str, params: &TextParams, fonts: &[&Gfont]) -> Re
         page_lines.push(current);
     }
     if !page_lines.is_empty() || pages.is_empty() {
-        pages.push(build_page(template, params, content_width, row_height, &font_refs, &page_lines));
+        pages.push(build_page(
+            template,
+            params,
+            content_width,
+            row_height,
+            &font_refs,
+            &page_lines,
+        ));
     }
 
     Ok(Artwork { pages })
@@ -242,7 +286,8 @@ fn build_page(
         for (i, item) in line.items.iter().enumerate() {
             let fr = &fonts[item.font_index];
             let glyph = &fr.font.glyphs[item.glyph_index];
-            let pen_x = template.left + offset + item.x + item.left_bearing + i as f64 * disperse_gap;
+            let pen_x =
+                template.left + offset + item.x + item.left_bearing + i as f64 * disperse_gap;
             let placed = place_glyph(glyph, Point::new(pen_x, baseline), fr.scale);
             for outline in placed.outlines {
                 if outline.points.len() >= 2 {
@@ -289,7 +334,15 @@ mod tests {
 
     fn params(width: f64, height: f64) -> TextParams {
         TextParams {
-            page: PageTemplate { width, height, left: 10.0, right: 10.0, top: 5.0, bottom: 5.0, rotation: 0.0 },
+            page: PageTemplate {
+                width,
+                height,
+                left: 10.0,
+                right: 10.0,
+                top: 5.0,
+                bottom: 5.0,
+                rotation: 0.0,
+            },
             font_size: 100.0,
             line_height: 1.0,
             letter_spacing: 0.0,
@@ -354,13 +407,25 @@ mod tests {
         p.align = Align::Center;
         let center = bboxes(&layout_text("AC", &p, &font).unwrap());
         // offset = (100-2)/2 = 49 → A 起点应在 10 + 49 = 59
-        assert!((center[0].0 - 59.0).abs() < 1e-9, "center min_x={}", center[0].0);
+        assert!(
+            (center[0].0 - 59.0).abs() < 1e-9,
+            "center min_x={}",
+            center[0].0
+        );
 
         p.align = Align::Right;
         let right = bboxes(&layout_text("AC", &p, &font).unwrap());
         // offset = 100-2 = 98 → A 起点 108，C 起点 109，结束 110（= 左 10 + 内容宽 100）
-        assert!((right[0].0 - 108.0).abs() < 1e-9, "right min_x={}", right[0].0);
-        assert!((right[1].2 - 110.0).abs() < 1e-9, "right max_x={}", right[1].2);
+        assert!(
+            (right[0].0 - 108.0).abs() < 1e-9,
+            "right min_x={}",
+            right[0].0
+        );
+        assert!(
+            (right[1].2 - 110.0).abs() < 1e-9,
+            "right max_x={}",
+            right[1].2
+        );
     }
 
     #[test]
@@ -381,7 +446,7 @@ mod tests {
     fn wraps_when_exceeding_content_width() {
         let font = test_font();
         // 内容区宽 15mm；每字前进 1mm（字号 100%，行高 10mm → scale 0.1）→ 15 字一行
-        let text: String = std::iter::repeat('A').take(16).collect();
+        let text: String = "A".repeat(16);
         let art = layout_text(&text, &params(35.0, 110.0), &font).unwrap();
         let b = bboxes(&art);
         assert_eq!(b.len(), 16);
@@ -431,7 +496,11 @@ mod tests {
         assert!((max_y - 8.0).abs() < 1e-9);
         assert!((min_y - 7.6).abs() < 1e-9);
         let second = &art.pages[1];
-        let max_y2 = second.strokes[0].points.iter().map(|q| q.y).fold(f64::NEG_INFINITY, f64::max);
+        let max_y2 = second.strokes[0]
+            .points
+            .iter()
+            .map(|q| q.y)
+            .fold(f64::NEG_INFINITY, f64::max);
         assert!((max_y2 - 8.0).abs() < 1e-9, "second page baseline={max_y2}");
     }
 
@@ -460,7 +529,11 @@ mod tests {
     fn falls_back_across_multiple_fonts() {
         let f1 = test_font();
         let mut f2_glyphs = test_font().glyphs;
-        f2_glyphs.push(Glyph::from_raw('D', &[0.0f32, -10.0, 10.0, -10.0, 10.0, 0.0, 0.0, 0.0], &[0, 1, 1, 1, 1]));
+        f2_glyphs.push(Glyph::from_raw(
+            'D',
+            &[0.0f32, -10.0, 10.0, -10.0, 10.0, 0.0, 0.0, 0.0],
+            &[0, 1, 1, 1, 1],
+        ));
         let f2 = Gfont::from_glyphs("test", "测试", 100, f2_glyphs);
         let art = layout_text_with("AD", &params(120.0, 110.0), &[&f1, &f2]).unwrap();
         let b = bboxes(&art);
@@ -498,6 +571,9 @@ mod tests {
         let art = layout_text("A", &params(120.0, 110.0), &font).unwrap();
         let s = &art.pages[0].strokes[0];
         assert!(s.closed);
-        let _ = Polyline { points: vec![], closed: true };
+        let _ = Polyline {
+            points: vec![],
+            closed: true,
+        };
     }
 }

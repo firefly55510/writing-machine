@@ -40,7 +40,10 @@ pub fn squiggle(bmp: &Bitmap, params: &SquiggleParams) -> Vec<Polyline> {
             }
         }
         if pts.len() >= 2 {
-            out.push(Polyline { points: pts, closed: false });
+            out.push(Polyline {
+                points: pts,
+                closed: false,
+            });
         }
         y += step;
     }
@@ -61,8 +64,17 @@ mod tests {
                 gray[y * w + x] = 0;
             }
         }
-        let bmp = Bitmap { width: w, height: h, gray };
-        let params = SquiggleParams { smooth: 1.0, strength: 8.0, detail: 2.0, ..Default::default() };
+        let bmp = Bitmap {
+            width: w,
+            height: h,
+            gray,
+        };
+        let params = SquiggleParams {
+            smooth: 1.0,
+            strength: 8.0,
+            detail: 2.0,
+            ..Default::default()
+        };
         let lines = squiggle(&bmp, &params);
         assert!(!lines.is_empty());
         let row = &lines[0];
@@ -73,9 +85,19 @@ mod tests {
 
     #[test]
     fn row_count_follows_lines_per_mm() {
-        let bmp = Bitmap { width: 30, height: 30, gray: vec![128; 900] };
-        let p1 = SquiggleParams { lines_per_mm: 1.0, ..Default::default() };
-        let p2 = SquiggleParams { lines_per_mm: 3.0, ..Default::default() };
+        let bmp = Bitmap {
+            width: 30,
+            height: 30,
+            gray: vec![128; 900],
+        };
+        let p1 = SquiggleParams {
+            lines_per_mm: 1.0,
+            ..Default::default()
+        };
+        let p2 = SquiggleParams {
+            lines_per_mm: 3.0,
+            ..Default::default()
+        };
         assert!(squiggle(&bmp, &p2).len() > squiggle(&bmp, &p1).len());
     }
 }

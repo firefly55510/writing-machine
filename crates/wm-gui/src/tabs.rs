@@ -3,11 +3,11 @@
 //! 每个标签页持有自己的参数；[`TabState::job`] 把当前标签页转换为排版作业。
 
 use eframe::egui;
+use wm_app::{CopyTemplate, IndentKind, TextItem};
 use wm_core::{
     Align, EdgeParams, GridParams, ImageMode, ImageParams, LayoutParams, LinesParams, PageTemplate,
     SourceInput, SquiggleParams, TextParams, ThinningParams, VectorParams,
 };
-use wm_layout::{CopyTemplate, IndentKind, TextItem};
 
 /// 十个处理标签页。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +69,10 @@ impl Tab {
     }
 
     fn needs_file(self) -> bool {
-        matches!(self, Tab::Squiggle | Tab::Thinning | Tab::Edge | Tab::Lines | Tab::Svg | Tab::Dxf)
+        matches!(
+            self,
+            Tab::Squiggle | Tab::Thinning | Tab::Edge | Tab::Lines | Tab::Svg | Tab::Dxf
+        )
     }
 
     fn is_vector(self) -> bool {
@@ -115,10 +118,6 @@ pub struct TabState {
     pub template: CopyTemplate,
     pub tpl_sel: usize,
 
-    // 表格（DOCX/XLSX/TSV，经文件加载）
-    pub cell_gap: f32,
-    pub draw_grid: bool,
-
     // 图像四模式
     pub edge: EdgeParams,
     pub thinning: ThinningParams,
@@ -160,8 +159,6 @@ impl Default for TabState {
             grid_font_size: 100.0,
             template: CopyTemplate::default(),
             tpl_sel: 0,
-            cell_gap: 0.0,
-            draw_grid: true,
             edge: EdgeParams::default(),
             thinning: ThinningParams::default(),
             squiggle: SquiggleParams::default(),
@@ -205,9 +202,16 @@ impl TabState {
     pub fn job(&self, tab: Tab, font_fallback: bool) -> Job {
         let page = self.page();
         match tab {
-            Tab::Note => Job::Layout(LayoutParams::Text(self.text_params()), SourceInput::Text(self.text.clone())),
+            Tab::Note => Job::Layout(
+                LayoutParams::Text(self.text_params()),
+                SourceInput::Text(self.text.clone()),
+            ),
             Tab::Font => {
-                let p = if font_fallback { LayoutParams::FontText(self.text_params()) } else { LayoutParams::Text(self.text_params()) };
+                let p = if font_fallback {
+                    LayoutParams::FontText(self.text_params())
+                } else {
+                    LayoutParams::Text(self.text_params())
+                };
                 Job::Layout(p, SourceInput::Text(self.text.clone()))
             }
             Tab::Grid => Job::Layout(
@@ -224,13 +228,21 @@ impl TabState {
             Tab::Template => Job::Template(self.template.clone()),
             Tab::Edge | Tab::Thinning | Tab::Squiggle | Tab::Lines | Tab::Svg | Tab::Dxf => {
                 let Some(data) = self.file_data.clone() else {
-                    return Job::Missing(if tab.is_vector() { "请先加载 SVG/DXF 文件" } else { "请先加载图像文件" });
+                    return Job::Missing(if tab.is_vector() {
+                        "请先加载 SVG/DXF 文件"
+                    } else {
+                        "请先加载图像文件"
+                    });
                 };
                 let name = self.file_name.clone();
                 let input = SourceInput::Bytes { name, data };
                 if tab.is_vector() {
                     Job::Layout(
-                        LayoutParams::Vector(VectorParams { page, simplify_tolerance: self.simplify, curve_fit: self.curve_fit }),
+                        LayoutParams::Vector(VectorParams {
+                            page,
+                            simplify_tolerance: self.simplify,
+                            curve_fit: self.curve_fit,
+                        }),
                         input,
                     )
                 } else {
@@ -241,7 +253,14 @@ impl TabState {
                         Tab::Lines => ImageMode::Lines(self.lines.clone()),
                         _ => unreachable!(),
                     };
-                    Job::Layout(LayoutParams::Image(ImageParams { page, max_size: self.max_size, mode }), input)
+                    Job::Layout(
+                        LayoutParams::Image(ImageParams {
+                            page,
+                            max_size: self.max_size,
+                            mode,
+                        }),
+                        input,
+                    )
                 }
             }
         }
@@ -304,9 +323,17 @@ pub fn params_ui(tab: Tab, s: &mut TabState, ui: &mut egui::Ui) {
             text_input(ui, &mut s.text);
             ui.horizontal(|ui| {
                 ui.label("行×列");
-                ui.add(egui::DragValue::new(&mut s.grid_rows).speed(1.0).range(1.0..=100.0));
+                ui.add(
+                    egui::DragValue::new(&mut s.grid_rows)
+                        .speed(1.0)
+                        .range(1.0..=100.0),
+                );
                 ui.label("×");
-                ui.add(egui::DragValue::new(&mut s.grid_cols).speed(1.0).range(1.0..=100.0));
+                ui.add(
+                    egui::DragValue::new(&mut s.grid_cols)
+                        .speed(1.0)
+                        .range(1.0..=100.0),
+                );
             });
             ui.add(egui::Slider::new(&mut s.grid_row_gap, 0.0..=20.0).text("行间隔 mm"));
             ui.add(egui::Slider::new(&mut s.grid_col_gap, 0.0..=20.0).text("列间隔 mm"));
@@ -347,14 +374,22 @@ pub fn params_ui(tab: Tab, s: &mut TabState, ui: &mut egui::Ui) {
             ui.add(egui::Slider::new(&mut s.lines.gray_threshold, 0..=255).text("灰度阈值"));
             ui.horizontal(|ui| {
                 ui.label("扫描方向");
-                ui.selectable_value(&mut s.lines.scan_mode, wm_core::ScanMode::Horizontal, "水平");
+                ui.selectable_value(
+                    &mut s.lines.scan_mode,
+                    wm_core::ScanMode::Horizontal,
+                    "水平",
+                );
                 ui.selectable_value(&mut s.lines.scan_mode, wm_core::ScanMode::Vertical, "垂直");
                 ui.selectable_value(&mut s.lines.scan_mode, wm_core::ScanMode::Contour, "轮廓");
             });
             ui.add(egui::Slider::new(&mut s.max_size, 256..=8000).text("最长边 px"));
         }
         Tab::Svg | Tab::Dxf => {
-            let accept = if tab == Tab::Svg { "SVG 文件（.svg）" } else { "DXF 文件（.dxf）" };
+            let accept = if tab == Tab::Svg {
+                "SVG 文件（.svg）"
+            } else {
+                "DXF 文件（.dxf）"
+            };
             file_ui(s, ui, accept);
             ui.add(egui::Slider::new(&mut s.simplify, 0.0..=2.0).text("简化容差 mm"));
             // 曲线拟合（curve_fit）尚未在矢量引擎中实现：隐藏开关避免误导，
@@ -366,12 +401,20 @@ pub fn params_ui(tab: Tab, s: &mut TabState, ui: &mut egui::Ui) {
 fn file_ui(s: &mut TabState, ui: &mut egui::Ui, accept: &str) {
     ui.label(egui::RichText::new(accept).small().weak());
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut s.file_path).desired_width(180.0).hint_text("文件路径"));
+        ui.add(
+            egui::TextEdit::singleline(&mut s.file_path)
+                .desired_width(180.0)
+                .hint_text("文件路径"),
+        );
         if ui.button("加载").clicked() {
             match s.load_file(&s.file_path.clone()) {
                 Ok(()) => {}
                 Err(e) => {
-                    ui.label(egui::RichText::new(e).small().color(egui::Color32::from_rgb(255, 120, 120)));
+                    ui.label(
+                        egui::RichText::new(e)
+                            .small()
+                            .color(egui::Color32::from_rgb(255, 120, 120)),
+                    );
                 }
             }
         }
@@ -386,10 +429,18 @@ fn file_ui(s: &mut TabState, ui: &mut egui::Ui, accept: &str) {
 fn template_ui(s: &mut TabState, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.label("纸张");
-        if ui.button("A4").clicked() { set_page(&mut s.template.page, 210.0, 297.0); }
-        if ui.button("A5").clicked() { set_page(&mut s.template.page, 148.0, 210.0); }
-        if ui.button("16开").clicked() { set_page(&mut s.template.page, 184.0, 260.0); }
-        if ui.button("32开").clicked() { set_page(&mut s.template.page, 130.0, 184.0); }
+        if ui.button("A4").clicked() {
+            set_page(&mut s.template.page, 210.0, 297.0);
+        }
+        if ui.button("A5").clicked() {
+            set_page(&mut s.template.page, 148.0, 210.0);
+        }
+        if ui.button("16开").clicked() {
+            set_page(&mut s.template.page, 184.0, 260.0);
+        }
+        if ui.button("32开").clicked() {
+            set_page(&mut s.template.page, 130.0, 184.0);
+        }
     });
     ui.checkbox(&mut s.template.vertical, "纵向");
     ui.add(egui::Slider::new(&mut s.template.background_alpha, 0.0..=1.0).text("背景透明度"));
@@ -397,7 +448,10 @@ fn template_ui(s: &mut TabState, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("文本框").strong());
         if ui.button("＋ 添加").clicked() {
-            s.template.items.push(TextItem { y: 10.0 + s.template.items.len() as f64 * 45.0, ..Default::default() });
+            s.template.items.push(TextItem {
+                y: 10.0 + s.template.items.len() as f64 * 45.0,
+                ..Default::default()
+            });
             s.tpl_sel = s.template.items.len() - 1;
         }
         if ui.button("－ 删除").clicked() && !s.template.items.is_empty() {
@@ -420,7 +474,12 @@ fn template_ui(s: &mut TabState, ui: &mut egui::Ui) {
         });
     let sel = s.tpl_sel.min(s.template.items.len() - 1);
     let item = &mut s.template.items[sel];
-    ui.add(egui::TextEdit::multiline(&mut item.text).desired_rows(3).desired_width(f32::INFINITY).hint_text("文本框内容"));
+    ui.add(
+        egui::TextEdit::multiline(&mut item.text)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY)
+            .hint_text("文本框内容"),
+    );
     ui.horizontal(|ui| {
         ui.label("位置");
         ui.add(egui::DragValue::new(&mut item.x).speed(1.0).prefix("x "));
@@ -428,8 +487,18 @@ fn template_ui(s: &mut TabState, ui: &mut egui::Ui) {
     });
     ui.horizontal(|ui| {
         ui.label("尺寸");
-        ui.add(egui::DragValue::new(&mut item.w).speed(1.0).range(1.0..=1000.0).prefix("宽 "));
-        ui.add(egui::DragValue::new(&mut item.h).speed(1.0).range(1.0..=1000.0).prefix("高 "));
+        ui.add(
+            egui::DragValue::new(&mut item.w)
+                .speed(1.0)
+                .range(1.0..=1000.0)
+                .prefix("宽 "),
+        );
+        ui.add(
+            egui::DragValue::new(&mut item.h)
+                .speed(1.0)
+                .range(1.0..=1000.0)
+                .prefix("高 "),
+        );
     });
     ui.add(egui::Slider::new(&mut item.font_size, 10.0..=150.0).text("字号 %"));
     ui.add(egui::Slider::new(&mut item.line_height, 0.2..=4.0).text("行高"));
@@ -445,8 +514,16 @@ fn template_ui(s: &mut TabState, ui: &mut egui::Ui) {
     }
     ui.horizontal(|ui| {
         ui.label("左右边距");
-        ui.add(egui::DragValue::new(&mut item.indent.left).speed(0.5).prefix("左 "));
-        ui.add(egui::DragValue::new(&mut item.indent.right).speed(0.5).prefix("右 "));
+        ui.add(
+            egui::DragValue::new(&mut item.indent.left)
+                .speed(0.5)
+                .prefix("左 "),
+        );
+        ui.add(
+            egui::DragValue::new(&mut item.indent.right)
+                .speed(0.5)
+                .prefix("右 "),
+        );
     });
 }
 

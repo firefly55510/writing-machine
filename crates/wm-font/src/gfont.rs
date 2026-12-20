@@ -77,9 +77,17 @@ impl Glyph {
         }
         if !current.is_empty() {
             let closed = subpath_closed(&current);
-            outlines.push(Polyline { points: current, closed });
+            outlines.push(Polyline {
+                points: current,
+                closed,
+            });
         }
-        let mut glyph = Self { codepoint, advance: 0.0, outlines, bbox: None };
+        let mut glyph = Self {
+            codepoint,
+            advance: 0.0,
+            outlines,
+            bbox: None,
+        };
         glyph.recompute_metrics();
         glyph
     }
@@ -265,7 +273,9 @@ impl Gfont {
         let mut cur = Cursor::new(bytes);
         let version = read_i32(&mut cur)?;
         if !(1..=5).contains(&version) {
-            return Err(Error::UnsupportedFormat(format!("gfont 版本 {version} 不受支持")));
+            return Err(Error::UnsupportedFormat(format!(
+                "gfont 版本 {version} 不受支持"
+            )));
         }
 
         // 头部字段在 v5 时位于 TEA 密文里；v1..4 直接跟在版本号后。
@@ -294,8 +304,16 @@ impl Gfont {
         let description = read_utf(&mut hcur)?;
         let font_size = read_i32(&mut hcur)?;
         let declared_count = read_i32(&mut hcur)?;
-        let created = if version >= 2 { read_utf(&mut hcur)? } else { String::new() };
-        let updated = if version >= 4 { read_utf(&mut hcur)? } else { String::new() };
+        let created = if version >= 2 {
+            read_utf(&mut hcur)?
+        } else {
+            String::new()
+        };
+        let updated = if version >= 4 {
+            read_utf(&mut hcur)?
+        } else {
+            String::new()
+        };
         if version < 5 {
             let consumed = hcur.position() as usize;
             cur.set_position((plain_header_start + consumed) as u64);
@@ -491,7 +509,8 @@ fn read_u16(cur: &mut Cursor<&[u8]>) -> Result<u16> {
 
 fn read_exact(cur: &mut Cursor<&[u8]>, buf: &mut [u8]) -> Result<()> {
     use std::io::Read;
-    cur.read_exact(buf).map_err(|_| Error::InvalidData("gfont 数据被截断".into()))
+    cur.read_exact(buf)
+        .map_err(|_| Error::InvalidData("gfont 数据被截断".into()))
 }
 
 /// `DataInputStream.readUTF`：2 字节长度 + modified UTF-8。
@@ -522,9 +541,7 @@ fn decode_modified_utf8(bytes: &[u8]) -> String {
             let b1 = bytes[i + 1];
             let b2 = bytes[i + 2];
             units.push(
-                (u16::from(b0 & 0x0F) << 12)
-                    | (u16::from(b1 & 0x3F) << 6)
-                    | u16::from(b2 & 0x3F),
+                (u16::from(b0 & 0x0F) << 12) | (u16::from(b1 & 0x3F) << 6) | u16::from(b2 & 0x3F),
             );
             i += 3;
         } else {
@@ -540,12 +557,16 @@ fn read_glyph_record(cur: &mut Cursor<&[u8]>) -> Result<Glyph> {
     let codepoint = char::from_u32(u32::from(code)).unwrap_or('\u{FFFD}');
     let n = read_i32(cur)?;
     if n < 0 || n % 2 != 0 {
-        return Err(Error::InvalidData(format!("字形 0x{code:04X} 的坐标数非法: {n}")));
+        return Err(Error::InvalidData(format!(
+            "字形 0x{code:04X} 的坐标数非法: {n}"
+        )));
     }
     // 声明的坐标数必须能被剩余字节容纳，避免按不可信长度预分配导致 OOM
     let remaining = cur.get_ref().len().saturating_sub(cur.position() as usize);
     if (n as usize) > remaining / 4 {
-        return Err(Error::InvalidData(format!("字形 0x{code:04X} 的坐标数超出剩余数据: {n}")));
+        return Err(Error::InvalidData(format!(
+            "字形 0x{code:04X} 的坐标数超出剩余数据: {n}"
+        )));
     }
     let n = n as usize;
     let mut floats = Vec::with_capacity(n);
@@ -556,11 +577,15 @@ fn read_glyph_record(cur: &mut Cursor<&[u8]>) -> Result<Glyph> {
     }
     let m = read_i32(cur)?;
     if m < 0 {
-        return Err(Error::InvalidData(format!("字形 0x{code:04X} 的指令数非法: {m}")));
+        return Err(Error::InvalidData(format!(
+            "字形 0x{code:04X} 的指令数非法: {m}"
+        )));
     }
     let remaining = cur.get_ref().len().saturating_sub(cur.position() as usize);
     if (m as usize) > remaining {
-        return Err(Error::InvalidData(format!("字形 0x{code:04X} 的指令数超出剩余数据: {m}")));
+        return Err(Error::InvalidData(format!(
+            "字形 0x{code:04X} 的指令数超出剩余数据: {m}"
+        )));
     }
     let mut cmds = vec![0u8; m as usize];
     read_exact(cur, &mut cmds)?;
@@ -605,7 +630,10 @@ fn parse_zip_glyphs(zip_bytes: &[u8], version: i32, font: &mut Gfont) -> Result<
                 };
                 if let Some(cp) = cp {
                     if let Some(ch) = char::from_u32(cp) {
-                        parsed.push(Glyph { codepoint: ch, ..Glyph::default() });
+                        parsed.push(Glyph {
+                            codepoint: ch,
+                            ..Glyph::default()
+                        });
                     }
                 }
             }
@@ -641,7 +669,10 @@ impl FontLibrary {
     pub fn find(&self, name: &str) -> Option<&Gfont> {
         self.fonts.iter().find(|f| {
             f.title == name
-                || f.path.as_ref().and_then(|p| p.file_stem()).and_then(|s| s.to_str())
+                || f.path
+                    .as_ref()
+                    .and_then(|p| p.file_stem())
+                    .and_then(|s| s.to_str())
                     == Some(name)
         })
     }
@@ -653,7 +684,7 @@ impl FontLibrary {
                 .as_ref()
                 .and_then(|p| p.file_name())
                 .and_then(|s| s.to_str())
-                .map_or(false, |n| n == file_name || n == format!("{file_name}.gfont"))
+                .is_some_and(|n| n == file_name || n == format!("{file_name}.gfont"))
         })
     }
 
@@ -673,7 +704,7 @@ impl FontLibrary {
                 && path
                     .extension()
                     .and_then(|e| e.to_str())
-                    .map_or(false, |e| e.eq_ignore_ascii_case("gfont"))
+                    .is_some_and(|e| e.eq_ignore_ascii_case("gfont"))
             {
                 paths.push(path);
             }
@@ -697,7 +728,9 @@ mod tests {
 
     #[test]
     fn glyph_from_raw_builds_subpaths() {
-        let floats = [0.0f32, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 0.0, 20.0, 5.0, 30.0, 5.0];
+        let floats = [
+            0.0f32, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 0.0, 20.0, 5.0, 30.0, 5.0,
+        ];
         let cmds = [0u8, 1, 1, 1, 0, 1];
         let glyph = Glyph::from_raw('A', &floats, &cmds);
         assert_eq!(glyph.outlines.len(), 2);
@@ -752,13 +785,22 @@ mod tests {
         assert_eq!(ghost.version, 5);
         assert_eq!(ghost.title, "鬼");
         assert_eq!(ghost.font_size, 600);
-        assert!(ghost.glyph_count() >= 100, "glyph_count={}", ghost.glyph_count());
-        assert!(ghost.has_char('g') && ghost.has_char('一'), "鬼.gfont 应含 g / 一");
+        assert!(
+            ghost.glyph_count() >= 100,
+            "glyph_count={}",
+            ghost.glyph_count()
+        );
+        assert!(
+            ghost.has_char('g') && ghost.has_char('一'),
+            "鬼.gfont 应含 g / 一"
+        );
         let g = ghost.glyph('g').unwrap();
         assert!(!g.outlines.is_empty(), "字形轮廓来自 zip 条目");
         assert!(g.advance > 0.0);
-        let song = lib.find_by_file_name("宋_kvenjoy_宋培仁.gfont").expect("应包含 宋 字库");
+        let song = lib
+            .find_by_file_name("宋_kvenjoy_宋培仁.gfont")
+            .expect("应包含 宋 字库");
         assert!(song.has_char('中') && song.has_char('文'));
-        assert!(song.glyph('中').unwrap().outlines.len() >= 1);
+        assert!(!song.glyph('中').unwrap().outlines.is_empty());
     }
 }

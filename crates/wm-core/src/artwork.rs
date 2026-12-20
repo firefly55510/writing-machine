@@ -53,7 +53,11 @@ pub struct Stroke {
 
 impl Stroke {
     pub fn new(points: Vec<Point>, closed: bool) -> Self {
-        Self { points, closed, feed_override: None }
+        Self {
+            points,
+            closed,
+            feed_override: None,
+        }
     }
 
     /// 轨迹长度（mm），不含闭合边。
@@ -106,7 +110,9 @@ mod tests {
             size: Size::new(209.0, 296.0),
             strokes: vec![Stroke::new(vec![Point::ZERO], false); n],
         };
-        let artwork = Artwork { pages: vec![page(2), page(3)] };
+        let artwork = Artwork {
+            pages: vec![page(2), page(3)],
+        };
         assert_eq!(artwork.stroke_count(), 5);
         assert!(!artwork.is_empty());
     }

@@ -9,9 +9,19 @@ use wm_core::{Point, Polyline};
 use wm_geometry::simplify;
 
 /// 提取闭合轮廓。`turd_size` 为最小保留面积（px²）；`tolerance` 为 RDP 简化容差（px）。
-pub fn contours(mask: &[u8], width: usize, height: usize, turd_size: u32, tolerance: f64) -> Vec<Polyline> {
+pub fn contours(
+    mask: &[u8],
+    width: usize,
+    height: usize,
+    turd_size: u32,
+    tolerance: f64,
+) -> Vec<Polyline> {
     let ink = |x: i32, y: i32| -> bool {
-        x >= 0 && y >= 0 && (x as usize) < width && (y as usize) < height && mask[(y as usize) * width + (x as usize)] == 1
+        x >= 0
+            && y >= 0
+            && (x as usize) < width
+            && (y as usize) < height
+            && mask[(y as usize) * width + (x as usize)] == 1
     };
     // 有向边界边：起点 → 终点（像素角点坐标）。
     let mut outgoing: HashMap<(i32, i32), Vec<(i32, i32)>> = HashMap::new();
@@ -105,8 +115,15 @@ pub fn contours(mask: &[u8], width: usize, height: usize, turd_size: u32, tolera
         .zip(keep)
         .filter(|(_, k)| *k)
         .map(|(l, _)| {
-            let pts = if tolerance > 0.0 { simplify(&l, tolerance) } else { l };
-            Polyline { points: pts, closed: true }
+            let pts = if tolerance > 0.0 {
+                simplify(&l, tolerance)
+            } else {
+                l
+            };
+            Polyline {
+                points: pts,
+                closed: true,
+            }
         })
         .collect()
 }

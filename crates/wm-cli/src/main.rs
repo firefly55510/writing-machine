@@ -87,7 +87,15 @@ render 选项:
 fn parse_args(args: &[String]) -> Result<(HashMap<String, String>, Vec<String>), String> {
     // 注意："thin" 不是纯布尔：edge 模式当开关，thinning/lines 模式需要 0..255 数值，
     // 因此走通用值路径（裸 --thin 在末尾时取值 "true"，edge 的 contains_key 仍可用）。
-    const BOOL_FLAGS: &[&str] = &["font-text", "help", "grid", "table", "vector", "no-grid", "curve-fit"];
+    const BOOL_FLAGS: &[&str] = &[
+        "font-text",
+        "help",
+        "grid",
+        "table",
+        "vector",
+        "no-grid",
+        "curve-fit",
+    ];
     let mut opts = HashMap::new();
     let mut positional = Vec::new();
     let mut i = 0;
@@ -143,7 +151,9 @@ fn load_defaults(opts: &HashMap<String, String>) -> Defaults {
             Err(e) => eprintln!("wm: 读取默认值 {path} 失败（改用内置默认）: {e}"),
         }
     }
-    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
     let mut candidates = vec![
         PathBuf::from("runtime/default.properties"),
         PathBuf::from("default.properties"),
@@ -164,7 +174,9 @@ fn find_font_dir(opts: &HashMap<String, String>) -> Option<PathBuf> {
         let p = PathBuf::from(dir);
         return if p.is_dir() { Some(p) } else { None };
     }
-    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
     let mut candidates = vec![
         PathBuf::from("gcodeFonts"),
         PathBuf::from("fonts"),
@@ -189,7 +201,8 @@ fn parse_align(text: &str) -> Align {
 }
 
 fn parse_firmware(text: &str) -> Result<Firmware, String> {
-    Firmware::parse(text).ok_or_else(|| format!("未知固件 `{text}`（可选 grbl / marlin / kat / ebb）"))
+    Firmware::parse(text)
+        .ok_or_else(|| format!("未知固件 `{text}`（可选 grbl / marlin / kat / ebb）"))
 }
 
 /// 组装应用与排版参数。
@@ -209,7 +222,9 @@ fn build_app(opts: &HashMap<String, String>) -> Result<(AppService, PageTemplate
         app.workspace.profile = profile;
     }
     if let Some(feed) = opts.get("feed") {
-        let v: u32 = feed.parse().map_err(|_| format!("--feed 需要整数: {feed}"))?;
+        let v: u32 = feed
+            .parse()
+            .map_err(|_| format!("--feed 需要整数: {feed}"))?;
         if v == 0 {
             return Err("--feed 必须大于 0（mm/min）".to_string());
         }
@@ -256,7 +271,7 @@ fn build_app(opts: &HashMap<String, String>) -> Result<(AppService, PageTemplate
                         .as_ref()
                         .and_then(|p| p.file_name())
                         .and_then(|n| n.to_str())
-                        .map_or(false, |file| file.contains(name.as_str()))
+                        .is_some_and(|file| file.contains(name.as_str()))
                 })
             });
         match matched {
@@ -295,15 +310,26 @@ enum CliJob {
 }
 
 /// 按显式标志或输入文件扩展名选择排版模式。
-fn build_job(opts: &HashMap<String, String>, positional: &[String], template: PageTemplate) -> Result<CliJob, String> {
+fn build_job(
+    opts: &HashMap<String, String>,
+    positional: &[String],
+    template: PageTemplate,
+) -> Result<CliJob, String> {
     if let Some(path) = opts.get("template") {
-        let tpl = CopyTemplate::load(Path::new(path)).map_err(|e| format!("读取模板 {path} 失败: {e}"))?;
+        let tpl = CopyTemplate::load(Path::new(path))
+            .map_err(|e| format!("读取模板 {path} 失败: {e}"))?;
         return Ok(CliJob::Template(tpl));
     }
 
     let ext = positional
         .first()
-        .map(|s| Path::new(s).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase())
+        .map(|s| {
+            Path::new(s)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase()
+        })
         .unwrap_or_default();
 
     let numf = |key: &str, default: f32| -> Result<f32, String> {
@@ -320,7 +346,9 @@ fn build_job(opts: &HashMap<String, String>, positional: &[String], template: Pa
     };
     let numu8 = |key: &str, default: u8| -> Result<u8, String> {
         match opts.get(key) {
-            Some(v) => v.parse().map_err(|_| format!("--{key} 需要 0..255 整数: {v}")),
+            Some(v) => v
+                .parse()
+                .map_err(|_| format!("--{key} 需要 0..255 整数: {v}")),
             None => Ok(default),
         }
     };
@@ -344,10 +372,18 @@ fn build_job(opts: &HashMap<String, String>, positional: &[String], template: Pa
             background_alpha: numf("bg-alpha", 1.0)?,
             font_size: numf("font-size", 95.0)?,
             line_height: numf("line-height", 1.0)?,
-            align: opts.get("align").map(|s| parse_align(s)).unwrap_or(Align::Left),
+            align: opts
+                .get("align")
+                .map(|s| parse_align(s))
+                .unwrap_or(Align::Left),
         })));
     }
-    if opts.contains_key("image-mode") || matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tif" | "tiff" | "webp") {
+    if opts.contains_key("image-mode")
+        || matches!(
+            ext.as_str(),
+            "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tif" | "tiff" | "webp"
+        )
+    {
         let mode_name = opts.get("image-mode").map(|s| s.as_str()).unwrap_or("edge");
         let mode = match mode_name {
             "edge" => ImageMode::Edge(EdgeParams {
@@ -372,14 +408,22 @@ fn build_job(opts: &HashMap<String, String>, positional: &[String], template: Pa
             }),
             "lines" => ImageMode::Lines(LinesParams {
                 tool_size: numf("lines-per-mm", 3.0)?,
-                scan_mode: match opts.get("scan-mode").map(|s| s.as_str()).unwrap_or("horizontal") {
+                scan_mode: match opts
+                    .get("scan-mode")
+                    .map(|s| s.as_str())
+                    .unwrap_or("horizontal")
+                {
                     "vertical" => wm_core::ScanMode::Vertical,
                     "contour" => wm_core::ScanMode::Contour,
                     _ => wm_core::ScanMode::Horizontal,
                 },
                 gray_threshold: numu8("thin", 153)?,
             }),
-            other => return Err(format!("未知 --image-mode `{other}`（edge/thinning/squiggle/lines）")),
+            other => {
+                return Err(format!(
+                    "未知 --image-mode `{other}`（edge/thinning/squiggle/lines）"
+                ))
+            }
         };
         return Ok(CliJob::Layout(LayoutParams::Image(ImageParams {
             page: template,
@@ -401,12 +445,17 @@ fn build_job(opts: &HashMap<String, String>, positional: &[String], template: Pa
         font_size: numf("font-size", 95.0)?,
         line_height: numf("line-height", 1.0)?,
         letter_spacing: numf("spacing", 0.0)?,
-        align: opts.get("align").map(|s| parse_align(s)).unwrap_or(Align::Center),
+        align: opts
+            .get("align")
+            .map(|s| parse_align(s))
+            .unwrap_or(Align::Center),
         first_line_indent: numf("first-indent", 0.0)?,
         hanging_indent: numf("hang-indent", 0.0)?,
     };
     if let Some(v) = opts.get("font-size") {
-        params.font_size = v.parse().map_err(|_| format!("--font-size 需要数字: {v}"))?;
+        params.font_size = v
+            .parse()
+            .map_err(|_| format!("--font-size 需要数字: {v}"))?;
     }
     let layout = if opts.contains_key("font-text") {
         LayoutParams::FontText(params)
@@ -421,7 +470,9 @@ fn build_input(positional: &[String]) -> Result<SourceInput, String> {
     match positional.first().map(String::as_str) {
         None | Some("-") => {
             let mut buf = String::new();
-            std::io::stdin().read_to_string(&mut buf).map_err(|e| format!("读取标准输入失败: {e}"))?;
+            std::io::stdin()
+                .read_to_string(&mut buf)
+                .map_err(|e| format!("读取标准输入失败: {e}"))?;
             Ok(SourceInput::Text(buf))
         }
         Some(arg) => {
@@ -455,7 +506,12 @@ fn cmd_fonts(opts: &HashMap<String, String>, positional: &[String]) -> Result<()
         .or_else(|| opts.get("font-dir").map(PathBuf::from))
         .ok_or_else(|| "用法: wm fonts <dir>".to_string())?;
     let (library, report) = FontLibrary::scan_dir_reporting(&dir).map_err(|e| e.to_string())?;
-    println!("字库目录: {}（成功 {}，失败 {}）", dir.display(), library.len(), report.len());
+    println!(
+        "字库目录: {}（成功 {}，失败 {}）",
+        dir.display(),
+        library.len(),
+        report.len()
+    );
     for font in &library.fonts {
         let file = font
             .path
@@ -490,13 +546,19 @@ fn cmd_gcode(opts: &HashMap<String, String>, positional: &[String]) -> Result<()
             .export_gcode(&input, &layout)
             .map_err(|e| format!("生成 G-code 失败: {e}"))?,
         CliJob::Template(tpl) => {
-            let artwork = app.process_template(&tpl).map_err(|e| format!("模板排版失败: {e}"))?;
+            let artwork = app
+                .process_template(&tpl)
+                .map_err(|e| format!("模板排版失败: {e}"))?;
             let text = app.export_artwork_gcode(&artwork);
             app.last_gcode = Some(text.clone());
             text
         }
     };
-    let out = opts.get("o").or_else(|| opts.get("output")).cloned().unwrap_or_else(|| "out.gcode".to_string());
+    let out = opts
+        .get("o")
+        .or_else(|| opts.get("output"))
+        .cloned()
+        .unwrap_or_else(|| "out.gcode".to_string());
     std::fs::write(&out, gcode.as_bytes()).map_err(|e| format!("写入 {out} 失败: {e}"))?;
     let artwork = app.artwork.as_ref().expect("export 成功必有 artwork");
     let actions = app.toolpath.as_ref().map(|t| t.actions.len()).unwrap_or(0);
@@ -518,27 +580,60 @@ fn cmd_render(opts: &HashMap<String, String>, positional: &[String]) -> Result<(
     let job = build_job(opts, positional, template)?;
     let input = build_input(positional)?;
     let artwork = match job {
-        CliJob::Layout(layout) => app.process(&input, &layout).map_err(|e| format!("排版失败: {e}"))?,
-        CliJob::Template(tpl) => app.process_template(&tpl).map_err(|e| format!("模板排版失败: {e}"))?,
+        CliJob::Layout(layout) => app
+            .process(&input, &layout)
+            .map_err(|e| format!("排版失败: {e}"))?,
+        CliJob::Template(tpl) => app
+            .process_template(&tpl)
+            .map_err(|e| format!("模板排版失败: {e}"))?,
     };
-    let width: u32 = opts.get("width").map(|s| s.parse()).transpose().map_err(|_| "--width 需要整数".to_string())?.unwrap_or(900);
-    let height: u32 = opts.get("height").map(|s| s.parse()).transpose().map_err(|_| "--height 需要整数".to_string())?.unwrap_or(1200);
-    let png = app.render_png(&artwork, width, height).map_err(|e| format!("渲染失败: {e}"))?;
-    let out = opts.get("o").or_else(|| opts.get("output")).cloned().unwrap_or_else(|| "out.png".to_string());
+    let width: u32 = opts
+        .get("width")
+        .map(|s| s.parse())
+        .transpose()
+        .map_err(|_| "--width 需要整数".to_string())?
+        .unwrap_or(900);
+    let height: u32 = opts
+        .get("height")
+        .map(|s| s.parse())
+        .transpose()
+        .map_err(|_| "--height 需要整数".to_string())?
+        .unwrap_or(1200);
+    let png = app
+        .render_png(&artwork, width, height)
+        .map_err(|e| format!("渲染失败: {e}"))?;
+    let out = opts
+        .get("o")
+        .or_else(|| opts.get("output"))
+        .cloned()
+        .unwrap_or_else(|| "out.png".to_string());
     std::fs::write(&out, &png).map_err(|e| format!("写入 {out} 失败: {e}"))?;
-    println!("已生成 {out}：{}×{}，{} 页 / {} 笔画，{} 字节", width, height, artwork.pages.len(), artwork.stroke_count(), png.len());
+    println!(
+        "已生成 {out}：{}×{}，{} 页 / {} 笔画，{} 字节",
+        width,
+        height,
+        artwork.pages.len(),
+        artwork.stroke_count(),
+        png.len()
+    );
     Ok(())
 }
 
 fn cmd_sim(opts: &HashMap<String, String>, positional: &[String]) -> Result<(), String> {
-    let firmware = opts.get("firmware").map(|s| parse_firmware(s)).transpose()?.unwrap_or(Firmware::Grbl);
+    let firmware = opts
+        .get("firmware")
+        .map(|s| parse_firmware(s))
+        .transpose()?
+        .unwrap_or(Firmware::Grbl);
     let script = match positional.first() {
         Some(path) if Path::new(path).is_file() => {
             std::fs::read_to_string(path).map_err(|e| format!("读取 {path} 失败: {e}"))?
         }
         _ => {
             let mut buf = String::new();
-            std::io::stdin().read_to_string(&mut buf).map_err(|e| format!("读取标准输入失败: {e}"))?;
+            std::io::stdin()
+                .read_to_string(&mut buf)
+                .map_err(|e| format!("读取标准输入失败: {e}"))?;
             buf
         }
     };
@@ -558,7 +653,10 @@ fn cmd_sim(opts: &HashMap<String, String>, positional: &[String]) -> Result<(), 
                 continue;
             }
             println!(">>> {line}");
-            transport.write_line(line).await.map_err(|e| e.to_string())?;
+            transport
+                .write_line(line)
+                .await
+                .map_err(|e| e.to_string())?;
             commands += 1;
             loop {
                 match tokio::time::timeout(Duration::from_millis(20), transport.read_line()).await {
@@ -581,30 +679,46 @@ fn cmd_send(opts: &HashMap<String, String>, positional: &[String]) -> Result<(),
     use wm_app::event_channel;
     use wm_machine::SerialTransport;
 
-    let file = positional.first().ok_or_else(|| "用法: wm send <file.gcode> --port COM7 [--baud 115200]".to_string())?;
-    let port = opts.get("port").ok_or_else(|| "缺少 --port（如 COM7 或 /dev/ttyUSB0）".to_string())?;
+    let file = positional
+        .first()
+        .ok_or_else(|| "用法: wm send <file.gcode> --port COM7 [--baud 115200]".to_string())?;
+    let port = opts
+        .get("port")
+        .ok_or_else(|| "缺少 --port（如 COM7 或 /dev/ttyUSB0）".to_string())?;
     let (mut app, _layout) = build_app(opts)?;
-    let baud: u32 = opts.get("baud").map(|s| s.parse()).transpose().map_err(|_| "--baud 需要整数".to_string())?
+    let baud: u32 = opts
+        .get("baud")
+        .map(|s| s.parse())
+        .transpose()
+        .map_err(|_| "--baud 需要整数".to_string())?
         .unwrap_or(app.workspace.profile.baud);
     let script = std::fs::read_to_string(file).map_err(|e| format!("读取 {file} 失败: {e}"))?;
     let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     rt.block_on(async {
-        let transport = SerialTransport::open(port, baud).map_err(|e| format!("打开串口 {port} 失败: {e}"))?;
+        let transport =
+            SerialTransport::open(port, baud).map_err(|e| format!("打开串口 {port} 失败: {e}"))?;
         let (tx, mut rx) = event_channel();
         let pump = tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
                 match event {
                     wm_machine::MachineEvent::CommandSent(l) => println!(">>> {l}"),
                     wm_machine::MachineEvent::Response(r) => println!("<<< {r}"),
-                    wm_machine::MachineEvent::Progress { sent, total } if sent % 50 == 0 || sent == total => {
+                    wm_machine::MachineEvent::Progress { sent, total }
+                        if sent % 50 == 0 || sent == total =>
+                    {
                         println!("[进度] {sent}/{total}");
                     }
-                    wm_machine::MachineEvent::JobFinished(outcome) => println!("[完成] {outcome:?}"),
+                    wm_machine::MachineEvent::JobFinished(outcome) => {
+                        println!("[完成] {outcome:?}")
+                    }
                     _ => {}
                 }
             }
         });
-        let info = app.connect(Box::new(transport), tx).await.map_err(|e| e.to_string())?;
+        let info = app
+            .connect(Box::new(transport), tx)
+            .await
+            .map_err(|e| e.to_string())?;
         println!("已连接：{} 版本 {:?}", info.firmware.as_str(), info.version);
         // 文件已是完整 G-code 程序：逐行原样发送（不走 run_job 的 begin/end 包装）
         for line in script.lines() {
@@ -612,7 +726,9 @@ fn cmd_send(opts: &HashMap<String, String>, positional: &[String]) -> Result<(),
             if line.is_empty() {
                 continue;
             }
-            app.send_raw(line).await.map_err(|e| format!("发送 `{line}` 失败: {e}"))?;
+            app.send_raw(line)
+                .await
+                .map_err(|e| format!("发送 `{line}` 失败: {e}"))?;
         }
         let _ = app.disconnect().await;
         let _ = pump.await;
@@ -660,7 +776,11 @@ fn cmd_selfcheck(opts: &HashMap<String, String>) -> i32 {
                 d
             }
             Err(e) => {
-                report(false, "defaults", &format!("{} 解析失败: {e}（改用内置默认）", path.display()));
+                report(
+                    false,
+                    "defaults",
+                    &format!("{} 解析失败: {e}（改用内置默认）", path.display()),
+                );
                 Defaults::builtin()
             }
         },
@@ -684,7 +804,12 @@ fn cmd_selfcheck(opts: &HashMap<String, String>) -> i32 {
     );
 
     // 2) 字库
-    let font_dir = find_font_dir(opts).or_else(|| runtime_dir.as_ref().map(|d| d.join("gcodeFonts")).filter(|p| p.is_dir()));
+    let font_dir = find_font_dir(opts).or_else(|| {
+        runtime_dir
+            .as_ref()
+            .map(|d| d.join("gcodeFonts"))
+            .filter(|p| p.is_dir())
+    });
     match &font_dir {
         Some(dir) => match FontLibrary::scan_dir_reporting(dir) {
             Ok((library, bad)) => {
@@ -692,13 +817,23 @@ fn cmd_selfcheck(opts: &HashMap<String, String>) -> i32 {
                 report(
                     !library.is_empty(),
                     "fonts",
-                    &format!("{}：成功 {} 个，损坏 {} 个，字形合计 {}", dir.display(), library.len(), bad.len(), total_glyphs),
+                    &format!(
+                        "{}：成功 {} 个，损坏 {} 个，字形合计 {}",
+                        dir.display(),
+                        library.len(),
+                        bad.len(),
+                        total_glyphs
+                    ),
                 );
                 app.set_fonts(library);
             }
             Err(e) => report(false, "fonts", &format!("扫描 {} 失败: {e}", dir.display())),
         },
-        None => report(false, "fonts", "未找到 gcodeFonts 目录（可用 --runtime-dir 或 --font-dir 指定）"),
+        None => report(
+            false,
+            "fonts",
+            "未找到 gcodeFonts 目录（可用 --runtime-dir 或 --font-dir 指定）",
+        ),
     }
 
     // 3) 排版（选含「中」「文」的字库，找不到则任选第一个）
@@ -727,19 +862,33 @@ fn cmd_selfcheck(opts: &HashMap<String, String>) -> i32 {
     };
     let params = TextParams::default();
     let layout = LayoutParams::FontText(params.clone());
-    let artwork: Option<Artwork> = match app.process(&SourceInput::Text(sample_text.clone()), &layout) {
-        Ok(a) => {
-            report(!a.is_empty(), "layout", &format!("文本「{sample_text}」→ {} 页 / {} 笔画", a.pages.len(), a.stroke_count()));
-            Some(a)
-        }
-        Err(e) => {
-            report(false, "layout", &format!("排版失败: {e}"));
-            None
-        }
-    };
+    let artwork: Option<Artwork> =
+        match app.process(&SourceInput::Text(sample_text.clone()), &layout) {
+            Ok(a) => {
+                report(
+                    !a.is_empty(),
+                    "layout",
+                    &format!(
+                        "文本「{sample_text}」→ {} 页 / {} 笔画",
+                        a.pages.len(),
+                        a.stroke_count()
+                    ),
+                );
+                Some(a)
+            }
+            Err(e) => {
+                report(false, "layout", &format!("排版失败: {e}"));
+                None
+            }
+        };
 
     // 4) G-code 导出（四个固件）
-    for fw in [Firmware::Grbl, Firmware::Marlin, Firmware::Kat, Firmware::Ebb] {
+    for fw in [
+        Firmware::Grbl,
+        Firmware::Marlin,
+        Firmware::Kat,
+        Firmware::Ebb,
+    ] {
         let mut probe = AppService::with_defaults(&defaults);
         probe.workspace.profile = wm_core::MachineProfile::for_firmware(fw);
         probe.workspace.profile.feed_rate = defaults.get_i32("feed_rate", 1500).max(0) as u32;
@@ -759,7 +908,11 @@ fn cmd_selfcheck(opts: &HashMap<String, String>) -> i32 {
         match probe.export_gcode(&SourceInput::Text(sample_text.clone()), &layout) {
             Ok(gcode) => {
                 let ok = gcode.lines().count() > 4 && gcode.len() > 40;
-                report(ok, &label, &format!("{} 行 / {} 字节", gcode.lines().count(), gcode.len()));
+                report(
+                    ok,
+                    &label,
+                    &format!("{} 行 / {} 字节", gcode.lines().count(), gcode.len()),
+                );
             }
             Err(e) => report(false, &label, &format!("导出失败: {e}")),
         }
@@ -782,20 +935,48 @@ fn cmd_selfcheck(opts: &HashMap<String, String>) -> i32 {
     {
         let page = PageTemplate::default();
         // 格子排版
-        let grid = LayoutParams::Grid(GridParams { page: page.clone(), rows: 4, cols: 4, ..Default::default() });
+        let grid = LayoutParams::Grid(GridParams {
+            page: page.clone(),
+            rows: 4,
+            cols: 4,
+            ..Default::default()
+        });
         match app.process(&SourceInput::Text(sample_text.clone()), &grid) {
-            Ok(a) => report(!a.is_empty(), "grid", &format!("「{sample_text}」→ {} 页 / {} 笔画", a.pages.len(), a.stroke_count())),
+            Ok(a) => report(
+                !a.is_empty(),
+                "grid",
+                &format!(
+                    "「{sample_text}」→ {} 页 / {} 笔画",
+                    a.pages.len(),
+                    a.stroke_count()
+                ),
+            ),
             Err(e) => report(false, "grid", &format!("失败: {e}")),
         }
         // 表格排版（TSV）
-        let table = LayoutParams::Table(TableParams { page: page.clone(), draw_grid: true, ..Default::default() });
+        let table = LayoutParams::Table(TableParams {
+            page: page.clone(),
+            draw_grid: true,
+            ..Default::default()
+        });
         match app.process(&SourceInput::Text("中\t文\n字\tA".into()), &table) {
-            Ok(a) => report(!a.is_empty(), "table", &format!("2×2 表格 → {} 页 / {} 笔画", a.pages.len(), a.stroke_count())),
+            Ok(a) => report(
+                !a.is_empty(),
+                "table",
+                &format!(
+                    "2×2 表格 → {} 页 / {} 笔画",
+                    a.pages.len(),
+                    a.stroke_count()
+                ),
+            ),
             Err(e) => report(false, "table", &format!("失败: {e}")),
         }
         // 图像矢量化（内嵌 16×16 PNG，四模式）
         const PNG: &[u8] = &[
-            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 16, 0, 0, 0, 16, 8, 0, 0, 0, 0, 58, 152, 160, 189, 0, 0, 0, 19, 73, 68, 65, 84, 120, 156, 99, 96, 32, 2, 252, 71, 2, 67, 93, 128, 0, 0, 0, 57, 4, 143, 113, 63, 71, 76, 13, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 16, 0, 0, 0, 16,
+            8, 0, 0, 0, 0, 58, 152, 160, 189, 0, 0, 0, 19, 73, 68, 65, 84, 120, 156, 99, 96, 32, 2,
+            252, 71, 2, 67, 93, 128, 0, 0, 0, 57, 4, 143, 113, 63, 71, 76, 13, 0, 0, 0, 0, 73, 69,
+            78, 68, 174, 66, 96, 130,
         ];
         for (name, mode) in [
             ("edge", ImageMode::Edge(EdgeParams::default())),
@@ -803,18 +984,41 @@ fn cmd_selfcheck(opts: &HashMap<String, String>) -> i32 {
             ("squiggle", ImageMode::Squiggle(SquiggleParams::default())),
             ("lines", ImageMode::Lines(LinesParams::default())),
         ] {
-            let p = LayoutParams::Image(ImageParams { page: page.clone(), max_size: 4000, mode });
+            let p = LayoutParams::Image(ImageParams {
+                page: page.clone(),
+                max_size: 4000,
+                mode,
+            });
             let label = format!("image:{name}");
-            match app.process(&SourceInput::Bytes { name: Some("t.png".into()), data: PNG.to_vec() }, &p) {
+            match app.process(
+                &SourceInput::Bytes {
+                    name: Some("t.png".into()),
+                    data: PNG.to_vec(),
+                },
+                &p,
+            ) {
                 Ok(a) => report(!a.is_empty(), &label, &format!("{} 笔画", a.stroke_count())),
                 Err(e) => report(false, &label, &format!("失败: {e}")),
             }
         }
         // 矢量导入（内嵌 SVG）
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm"><path d="M0 0 L20 0 L20 20 L0 20 Z"/></svg>"#;
-        let vec = LayoutParams::Vector(VectorParams { page: page.clone(), ..Default::default() });
-        match app.process(&SourceInput::Bytes { name: Some("t.svg".into()), data: svg.to_vec() }, &vec) {
-            Ok(a) => report(!a.is_empty(), "vector:svg", &format!("{} 笔画", a.stroke_count())),
+        let vec = LayoutParams::Vector(VectorParams {
+            page: page.clone(),
+            ..Default::default()
+        });
+        match app.process(
+            &SourceInput::Bytes {
+                name: Some("t.svg".into()),
+                data: svg.to_vec(),
+            },
+            &vec,
+        ) {
+            Ok(a) => report(
+                !a.is_empty(),
+                "vector:svg",
+                &format!("{} 笔画", a.stroke_count()),
+            ),
             Err(e) => report(false, "vector:svg", &format!("失败: {e}")),
         }
     }
@@ -828,7 +1032,12 @@ fn cmd_selfcheck(opts: &HashMap<String, String>) -> i32 {
         }
     };
     rt.block_on(async {
-        for fw in [Firmware::Grbl, Firmware::Marlin, Firmware::Ebb, Firmware::Kat] {
+        for fw in [
+            Firmware::Grbl,
+            Firmware::Marlin,
+            Firmware::Ebb,
+            Firmware::Kat,
+        ] {
             let label = format!("sim:{}", fw.as_str());
             let mut probe = AppService::with_defaults(&defaults);
             probe.workspace.profile = wm_core::MachineProfile::for_firmware(fw);
@@ -864,7 +1073,13 @@ fn cmd_selfcheck(opts: &HashMap<String, String>) -> i32 {
                         Ok(o) => report(
                             o == wm_machine::JobOutcome::Completed,
                             &label,
-                            &format!("版本 {:?}，{} 行程序下发 {:?}，事件 {} 条", info.version, gcode.lines().count(), o, events),
+                            &format!(
+                                "版本 {:?}，{} 行程序下发 {:?}，事件 {} 条",
+                                info.version,
+                                gcode.lines().count(),
+                                o,
+                                events
+                            ),
                         ),
                         Err(e) => report(false, &label, &format!("下发失败: {e}")),
                     }
@@ -898,7 +1113,11 @@ fn main() -> ExitCode {
         }
     };
     let command = positional.first().map(String::as_str);
-    let rest: Vec<String> = if positional.len() > 1 { positional[1..].to_vec() } else { Vec::new() };
+    let rest: Vec<String> = if positional.len() > 1 {
+        positional[1..].to_vec()
+    } else {
+        Vec::new()
+    };
 
     let result: Result<i32, String> = match command {
         None | Some("help") | Some("--help") | Some("-h") => {

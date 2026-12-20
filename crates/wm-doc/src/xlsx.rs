@@ -39,9 +39,19 @@ impl Sheet {
         let mut grid: Vec<Vec<String>> = self
             .cells
             .iter()
-            .map(|row| row.iter().map(|c| if red_only && !c.red { String::new() } else { c.text.clone() }).collect())
+            .map(|row| {
+                row.iter()
+                    .map(|c| {
+                        if red_only && !c.red {
+                            String::new()
+                        } else {
+                            c.text.clone()
+                        }
+                    })
+                    .collect()
+            })
             .collect();
-        while grid.last().map_or(false, |r| r.iter().all(|s| s.is_empty())) {
+        while grid.last().is_some_and(|r| r.iter().all(|s| s.is_empty())) {
             grid.pop();
         }
         let mut max_col = 0;
@@ -75,12 +85,20 @@ pub fn extract_xlsx(bytes: &[u8]) -> Result<crate::ExtractedDoc> {
         let rid = sheet.attribute((R_NS, "id")).unwrap_or("");
         let target = rels.get(rid).cloned().unwrap_or_default();
         let path = resolve_sheet_path(&target);
-        let Ok(xml) = read_zip_entry(bytes, &path) else { continue };
+        let Ok(xml) = read_zip_entry(bytes, &path) else {
+            continue;
+        };
         let text = String::from_utf8_lossy(&xml);
-        let Ok(doc) = roxmltree::Document::parse(&text) else { continue };
+        let Ok(doc) = roxmltree::Document::parse(&text) else {
+            continue;
+        };
         sheets.push(parse_sheet(&doc, name, &shared, &styles));
     }
-    Ok(crate::ExtractedDoc { paragraphs: Vec::new(), tables: Vec::new(), sheets })
+    Ok(crate::ExtractedDoc {
+        paragraphs: Vec::new(),
+        tables: Vec::new(),
+        sheets,
+    })
 }
 
 fn resolve_sheet_path(target: &str) -> String {
@@ -108,9 +126,13 @@ fn read_rels(bytes: &[u8]) -> std::collections::HashMap<String, String> {
 }
 
 fn read_shared_strings(bytes: &[u8]) -> Vec<String> {
-    let Ok(xml) = read_zip_entry(bytes, "xl/sharedStrings.xml") else { return Vec::new() };
+    let Ok(xml) = read_zip_entry(bytes, "xl/sharedStrings.xml") else {
+        return Vec::new();
+    };
     let text = String::from_utf8_lossy(&xml);
-    let Ok(doc) = roxmltree::Document::parse(&text) else { return Vec::new() };
+    let Ok(doc) = roxmltree::Document::parse(&text) else {
+        return Vec::new();
+    };
     doc.descendants()
         .filter(|n| n.has_tag_name("si"))
         .map(|si| {
@@ -122,6 +144,7 @@ fn read_shared_strings(bytes: &[u8]) -> Vec<String> {
         .collect()
 }
 
+#[derive(Default)]
 struct Styles {
     /// 每个 font 的颜色 rgb（可能为空）。
     font_colors: Vec<Option<String>>,
@@ -131,16 +154,14 @@ struct Styles {
     num_fmts: std::collections::HashMap<u32, String>,
 }
 
-impl Default for Styles {
-    fn default() -> Self {
-        Self { font_colors: Vec::new(), xfs: Vec::new(), num_fmts: std::collections::HashMap::new() }
-    }
-}
-
 fn read_styles(bytes: &[u8]) -> Styles {
-    let Ok(xml) = read_zip_entry(bytes, "xl/styles.xml") else { return Styles::default() };
+    let Ok(xml) = read_zip_entry(bytes, "xl/styles.xml") else {
+        return Styles::default();
+    };
     let text = String::from_utf8_lossy(&xml);
-    let Ok(doc) = roxmltree::Document::parse(&text) else { return Styles::default() };
+    let Ok(doc) = roxmltree::Document::parse(&text) else {
+        return Styles::default();
+    };
     let mut s = Styles::default();
     if let Some(fonts) = doc.descendants().find(|n| n.has_tag_name("fonts")) {
         for font in fonts.children().filter(|n| n.has_tag_name("font")) {
@@ -163,15 +184,26 @@ fn read_styles(bytes: &[u8]) -> Styles {
     }
     if let Some(xfs) = doc.descendants().find(|n| n.has_tag_name("cellXfs")) {
         for xf in xfs.children().filter(|n| n.has_tag_name("xf")) {
-            let font_id = xf.attribute("fontId").and_then(|v| v.parse().ok()).unwrap_or(0);
-            let fmt_id = xf.attribute("numFmtId").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let font_id = xf
+                .attribute("fontId")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            let fmt_id = xf
+                .attribute("numFmtId")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
             s.xfs.push((font_id, fmt_id));
         }
     }
     s
 }
 
-fn parse_sheet(doc: &roxmltree::Document, name: String, shared: &[String], styles: &Styles) -> Sheet {
+fn parse_sheet(
+    doc: &roxmltree::Document,
+    name: String,
+    shared: &[String],
+    styles: &Styles,
+) -> Sheet {
     let mut cells: Vec<Vec<Cell>> = Vec::new();
     let mut row_heights: Vec<f64> = Vec::new();
     let mut merges = Vec::new();
@@ -179,9 +211,19 @@ fn parse_sheet(doc: &roxmltree::Document, name: String, shared: &[String], style
 
     if let Some(cols) = doc.descendants().find(|n| n.has_tag_name("cols")) {
         for col in cols.children().filter(|n| n.has_tag_name("col")) {
-            let w = col.attribute("width").and_then(|v| v.parse().ok()).unwrap_or(8.43);
-            let min: usize = col.attribute("min").and_then(|v| v.parse().ok()).unwrap_or(1).max(1);
-            let max: usize = col.attribute("max").and_then(|v| v.parse().ok()).unwrap_or(min);
+            let w = col
+                .attribute("width")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(8.43);
+            let min: usize = col
+                .attribute("min")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1)
+                .max(1);
+            let max: usize = col
+                .attribute("max")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(min);
             for _ in min..=max.min(min.saturating_add(256)).min(MAX_COLS) {
                 col_widths.push(w);
             }
@@ -189,12 +231,18 @@ fn parse_sheet(doc: &roxmltree::Document, name: String, shared: &[String], style
     }
 
     for row in doc.descendants().filter(|n| n.has_tag_name("row")) {
-        let r: usize = row.attribute("r").and_then(|v| v.parse().ok()).unwrap_or(cells.len() + 1);
+        let r: usize = row
+            .attribute("r")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(cells.len() + 1);
         // r=0 会导致 r-1 下溢；超大 r 会撑爆内存：非法行直接跳过
         if r == 0 || r > MAX_ROWS {
             continue;
         }
-        let ht: f64 = row.attribute("ht").and_then(|v| v.parse().ok()).unwrap_or(15.0);
+        let ht: f64 = row
+            .attribute("ht")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(15.0);
         while cells.len() < r {
             cells.push(Vec::new());
             row_heights.push(15.0);
@@ -209,16 +257,36 @@ fn parse_sheet(doc: &roxmltree::Document, name: String, shared: &[String], style
             let t = c.attribute("t").unwrap_or("n");
             let style_idx: usize = c.attribute("s").and_then(|v| v.parse().ok()).unwrap_or(0);
             let (font_id, fmt_id) = styles.xfs.get(style_idx).copied().unwrap_or((0, 0));
-            let red = styles.font_colors.get(font_id).and_then(|c| c.as_deref()).map(is_pure_red).unwrap_or(false);
-            let v = c.children().find(|n| n.has_tag_name("v")).and_then(|n| n.text()).unwrap_or("");
+            let red = styles
+                .font_colors
+                .get(font_id)
+                .and_then(|c| c.as_deref())
+                .map(is_pure_red)
+                .unwrap_or(false);
+            let v = c
+                .children()
+                .find(|n| n.has_tag_name("v"))
+                .and_then(|n| n.text())
+                .unwrap_or("");
             let text = match t {
-                "s" => v.parse::<usize>().ok().and_then(|i| shared.get(i)).cloned().unwrap_or_default(),
+                "s" => v
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|i| shared.get(i))
+                    .cloned()
+                    .unwrap_or_default(),
                 "inlineStr" => c
                     .descendants()
                     .filter(|n| n.has_tag_name("t"))
                     .filter_map(|n| n.text())
                     .collect::<String>(),
-                "b" => if v == "1" { "TRUE".into() } else { "FALSE".into() },
+                "b" => {
+                    if v == "1" {
+                        "TRUE".into()
+                    } else {
+                        "FALSE".into()
+                    }
+                }
                 "str" | "e" => v.to_string(),
                 _ => format_number(v, fmt_id, styles),
             };
@@ -240,7 +308,13 @@ fn parse_sheet(doc: &roxmltree::Document, name: String, shared: &[String], style
         }
     }
 
-    Sheet { name, cells, merges, row_heights, col_widths }
+    Sheet {
+        name,
+        cells,
+        merges,
+        row_heights,
+        col_widths,
+    }
 }
 
 /// "B3" → 列号 1（0 起）。饱和运算防御超长列名溢出。
@@ -248,7 +322,9 @@ fn col_index(cell_ref: &str) -> usize {
     let mut col = 0usize;
     for ch in cell_ref.chars() {
         if ch.is_ascii_alphabetic() {
-            col = col.saturating_mul(26).saturating_add(ch.to_ascii_uppercase() as usize - 'A' as usize + 1);
+            col = col
+                .saturating_mul(26)
+                .saturating_add(ch.to_ascii_uppercase() as usize - 'A' as usize + 1);
         } else {
             break;
         }
@@ -258,12 +334,19 @@ fn col_index(cell_ref: &str) -> usize {
 
 fn parse_ref(cell_ref: &str) -> (usize, usize) {
     let col = col_index(cell_ref);
-    let row: usize = cell_ref.chars().filter(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(1);
+    let row: usize = cell_ref
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .unwrap_or(1);
     (row.saturating_sub(1), col)
 }
 
 fn format_number(v: &str, fmt_id: u32, styles: &Styles) -> String {
-    let Ok(num) = v.parse::<f64>() else { return v.to_string() };
+    let Ok(num) = v.parse::<f64>() else {
+        return v.to_string();
+    };
     let custom = styles.num_fmts.get(&fmt_id).cloned().unwrap_or_default();
     let is_date = matches!(fmt_id, 14..=22 | 45..=47)
         || (custom.contains(['y', 'd']) && !custom.contains("General"));
@@ -294,7 +377,11 @@ fn excel_serial_to_date(serial: f64, with_time: bool) -> String {
     if with_time {
         let frac = serial - serial.floor();
         let secs = (frac * 86400.0).round() as i64;
-        format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", secs / 3600, (secs % 3600) / 60)
+        format!(
+            "{y:04}-{m:02}-{d:02} {:02}:{:02}",
+            secs / 3600,
+            (secs % 3600) / 60
+        )
     } else {
         format!("{y:04}-{m:02}-{d:02}")
     }

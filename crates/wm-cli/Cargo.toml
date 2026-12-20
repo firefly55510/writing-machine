@@ -12,8 +12,8 @@ path = "src/main.rs"
 
 [features]
 default = []
-# 真实串口下发（`wm send`）：启用 wm-machine 的 serial 传输
-serial = ["wm-machine/serial"]
+# 真实串口下发（`wm send`）：与 GUI 共用 wm-app 的 serial 入口（透传 wm-machine/serial）
+serial = ["wm-app/serial"]
 
 [dependencies]
 wm-core.workspace = true

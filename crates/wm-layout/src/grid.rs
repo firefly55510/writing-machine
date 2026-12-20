@@ -3,9 +3,7 @@
 //! 每格一字，格内按标点类别定位；行满自动换行、超页自动分页；
 //! 行尾禁则标点悬挂到格外，行首「《（“」与下一字共挤末格。
 
-use wm_core::{
-    Artwork, Error, GridParams, Page, Point, Result, Size, Stroke,
-};
+use wm_core::{Artwork, Error, GridParams, Page, Point, Result, Size, Stroke};
 use wm_font::metrics::place_glyph;
 use wm_font::Gfont;
 
@@ -26,7 +24,11 @@ const TAIL: &str = "。，、：,？！》）》）”…";
 const OPEN: &str = "《（“";
 
 /// 格子排版：返回多页 [`Artwork`] 与每行信息。
-pub fn layout_grid(text: &str, params: &GridParams, font: &Gfont) -> Result<(Artwork, Vec<GridLine>)> {
+pub fn layout_grid(
+    text: &str,
+    params: &GridParams,
+    font: &Gfont,
+) -> Result<(Artwork, Vec<GridLine>)> {
     let template = &params.page;
     let content = template.content_size();
     let rows = params.rows.max(1) as usize;
@@ -42,7 +44,9 @@ pub fn layout_grid(text: &str, params: &GridParams, font: &Gfont) -> Result<(Art
     let cell_w = (content.width - (cols as f64 - 1.0) * col_gap) / cols as f64;
     let cell_h = (content.height - (rows as f64 - 1.0) * row_gap) / rows as f64;
     if cell_w <= 0.0 || cell_h <= 0.0 {
-        return Err(Error::InvalidData("格子尺寸无效（行列数或间隔过大）".into()));
+        return Err(Error::InvalidData(
+            "格子尺寸无效（行列数或间隔过大）".into(),
+        ));
     }
     let base = cell_w.min(cell_h);
     let scale = base / f64::from(font.font_size) * (f64::from(params.font_size) / 100.0);
@@ -80,7 +84,16 @@ pub fn layout_grid(text: &str, params: &GridParams, font: &Gfont) -> Result<(Art
                     pos += 1;
                     count += 1;
                     place_char(font, next, scale, cx, cy, cell_w, cell_h, &mut strokes);
-                    place_char(font, ch, scale, cx - cell_w / 3.0, cy, cell_w, cell_h, &mut strokes);
+                    place_char(
+                        font,
+                        ch,
+                        scale,
+                        cx - cell_w / 3.0,
+                        cy,
+                        cell_w,
+                        cell_h,
+                        &mut strokes,
+                    );
                 } else {
                     place_char(font, ch, scale, cx, cy, cell_w, cell_h, &mut strokes);
                 }
@@ -88,7 +101,11 @@ pub fn layout_grid(text: &str, params: &GridParams, font: &Gfont) -> Result<(Art
                     full = true;
                 }
             }
-            lines.push(GridLine { index: r + page_idx * rows, count, start: row_start });
+            lines.push(GridLine {
+                index: r + page_idx * rows,
+                count,
+                start: row_start,
+            });
             if pos >= chars.len() {
                 break;
             }
@@ -96,7 +113,16 @@ pub fn layout_grid(text: &str, params: &GridParams, font: &Gfont) -> Result<(Art
                 // 行尾禁则标点悬挂到末格右侧之外
                 let next = chars[pos];
                 if TAIL.contains(next) {
-                    place_char(font, next, scale, last_cx + cell_w, cy, cell_w, cell_h, &mut strokes);
+                    place_char(
+                        font,
+                        next,
+                        scale,
+                        last_cx + cell_w,
+                        cy,
+                        cell_w,
+                        cell_h,
+                        &mut strokes,
+                    );
                     pos += 1;
                 }
                 if pos < chars.len() && chars[pos] == '\n' {
@@ -104,18 +130,36 @@ pub fn layout_grid(text: &str, params: &GridParams, font: &Gfont) -> Result<(Art
                 }
             }
         }
-        pages.push(Page { label: None, size: Size::new(template.width, template.height), strokes });
+        pages.push(Page {
+            label: None,
+            size: Size::new(template.width, template.height),
+            strokes,
+        });
         page_idx += 1;
     }
 
     if pages.is_empty() {
-        pages.push(Page { label: None, size: Size::new(template.width, template.height), strokes: Vec::new() });
+        pages.push(Page {
+            label: None,
+            size: Size::new(template.width, template.height),
+            strokes: Vec::new(),
+        });
     }
     Ok((Artwork { pages }, lines))
 }
 
 /// 按标点类别把单字放入格内（对照原 `g_pkg/a.a(char, ...)` 的各分支）。
-fn place_char(font: &Gfont, ch: char, scale: f64, cx: f64, cy: f64, cell_w: f64, cell_h: f64, out: &mut Vec<Stroke>) {
+#[allow(clippy::too_many_arguments)]
+fn place_char(
+    font: &Gfont,
+    ch: char,
+    scale: f64,
+    cx: f64,
+    cy: f64,
+    cell_w: f64,
+    cell_h: f64,
+    out: &mut Vec<Stroke>,
+) {
     let Some(glyph) = font.glyph(ch) else { return };
     let placed = place_glyph(glyph, Point::ZERO, scale);
     let Some(bbox) = placed.bbox else { return };
@@ -125,15 +169,24 @@ fn place_char(font: &Gfont, ch: char, scale: f64, cx: f64, cy: f64, cell_w: f64,
     let h = bbox.max.y - bbox.min.y;
     // 归一化到原点后按类别平移（与原实现一致）。
     let (tx, ty) = if PUNCT_D.contains(ch) {
-        (cx - (cell_w / 2.0 - w) / 2.0 - minx, cy + (cell_h / 2.0 - h) / 2.0)
+        (
+            cx - (cell_w / 2.0 - w) / 2.0 - minx,
+            cy + (cell_h / 2.0 - h) / 2.0,
+        )
     } else if PUNCT_E.contains(ch) {
         (cx - (cell_w / 2.0 - w) / 2.0 - minx, cy - h / 2.0)
     } else if PUNCT_F.contains(ch) {
         (cx + (cell_w / 2.0 - w) / 2.0, cy - h / 2.0)
     } else if PUNCT_G.contains(ch) {
-        (cx + (cell_w / 2.0 - w) / 2.0, cy - (cell_h / 2.0 - h) / 2.0 - h)
+        (
+            cx + (cell_w / 2.0 - w) / 2.0,
+            cy - (cell_h / 2.0 - h) / 2.0 - h,
+        )
     } else if PUNCT_H.contains(ch) {
-        (cx - (cell_w / 2.0 - w) / 2.0 - minx, cy - (cell_h / 2.0 - h) / 2.0 - h)
+        (
+            cx - (cell_w / 2.0 - w) / 2.0 - minx,
+            cy - (cell_h / 2.0 - h) / 2.0 - h,
+        )
     } else {
         (cx - w / 2.0, cy + miny + cell_h / 4.0)
     };
@@ -141,7 +194,11 @@ fn place_char(font: &Gfont, ch: char, scale: f64, cx: f64, cy: f64, cell_w: f64,
         if line.points.len() < 2 {
             continue;
         }
-        let pts = line.points.iter().map(|p| Point::new(p.x - minx + tx, p.y - miny + ty)).collect();
+        let pts = line
+            .points
+            .iter()
+            .map(|p| Point::new(p.x - minx + tx, p.y - miny + ty))
+            .collect();
         out.push(Stroke::new(pts, line.closed));
     }
 }
@@ -158,13 +215,32 @@ mod tests {
     use wm_font::Glyph;
 
     fn font() -> Gfont {
-        let sq = |c: char| Glyph::from_raw(c, &[0.0f32, -10.0, 10.0, -10.0, 10.0, 0.0, 0.0, 0.0, 0.0, -10.0], &[0, 1, 1, 1, 1]);
-        Gfont::from_glyphs("demo", "演示", 100, vec![sq('中'), sq('文'), sq('，'), sq('《'), sq('》')])
+        let sq = |c: char| {
+            Glyph::from_raw(
+                c,
+                &[0.0f32, -10.0, 10.0, -10.0, 10.0, 0.0, 0.0, 0.0, 0.0, -10.0],
+                &[0, 1, 1, 1, 1],
+            )
+        };
+        Gfont::from_glyphs(
+            "demo",
+            "演示",
+            100,
+            vec![sq('中'), sq('文'), sq('，'), sq('《'), sq('》')],
+        )
     }
 
     fn params(rows: u32, cols: u32) -> GridParams {
         GridParams {
-            page: PageTemplate { width: 100.0, height: 100.0, left: 0.0, right: 0.0, top: 0.0, bottom: 0.0, rotation: 0.0 },
+            page: PageTemplate {
+                width: 100.0,
+                height: 100.0,
+                left: 0.0,
+                right: 0.0,
+                top: 0.0,
+                bottom: 0.0,
+                rotation: 0.0,
+            },
             rows,
             cols,
             row_gap: 0.0,
@@ -201,7 +277,12 @@ mod tests {
         // 2 列：中 文 ， → 「，」悬挂到第 2 列右侧
         let (art, _) = layout_grid("中文，", &params(1, 2), &font()).unwrap();
         assert_eq!(art.pages[0].strokes.len(), 3);
-        let max_x = art.pages[0].strokes.iter().flat_map(|s| &s.points).map(|p| p.x).fold(0.0f64, f64::max);
+        let max_x = art.pages[0]
+            .strokes
+            .iter()
+            .flat_map(|s| &s.points)
+            .map(|p| p.x)
+            .fold(0.0f64, f64::max);
         assert!(max_x > 100.0, "悬挂标点应超出内容区右边界");
     }
 }

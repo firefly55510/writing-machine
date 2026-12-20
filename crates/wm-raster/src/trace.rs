@@ -16,7 +16,10 @@ pub fn trace_skeleton(mask: &[u8], width: usize, height: usize) -> Vec<Vec<Point
                 }
                 let nx = x as i32 + dx;
                 let ny = y as i32 + dy;
-                if nx < 0 || ny < 0 || (nx as usize) >= width || (ny as usize) >= height
+                if nx < 0
+                    || ny < 0
+                    || (nx as usize) >= width
+                    || (ny as usize) >= height
                     || mask[idx(nx as usize, ny as usize)] != 1
                 {
                     continue;
@@ -46,7 +49,8 @@ pub fn trace_skeleton(mask: &[u8], width: usize, height: usize) -> Vec<Vec<Point
     }
 
     // 已访问的无向边（用像素对的最小/最大索引编码）。
-    let mut used_edges: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+    let mut used_edges: std::collections::HashSet<(usize, usize)> =
+        std::collections::HashSet::new();
     let edge_key = |a: usize, b: usize| if a < b { (a, b) } else { (b, a) };
     let mut paths: Vec<Vec<Point>> = Vec::new();
 
@@ -58,12 +62,10 @@ pub fn trace_skeleton(mask: &[u8], width: usize, height: usize) -> Vec<Vec<Point
         let mut prev = idx(start.0, start.1);
         let mut cur = start;
         loop {
-            let next = neighbors(cur.0, cur.1)
-                .into_iter()
-                .find(|&(nx, ny)| {
-                    let ni = idx(nx, ny);
-                    ni != prev && !used.contains(&edge_key(prev, ni))
-                });
+            let next = neighbors(cur.0, cur.1).into_iter().find(|&(nx, ny)| {
+                let ni = idx(nx, ny);
+                ni != prev && !used.contains(&edge_key(prev, ni))
+            });
             match next {
                 Some((nx, ny)) => {
                     let ni = idx(nx, ny);
@@ -87,7 +89,9 @@ pub fn trace_skeleton(mask: &[u8], width: usize, height: usize) -> Vec<Vec<Point
         for x in 0..width {
             let i = idx(x, y);
             if mask[i] == 1 && degree[i] == 1 {
-                let has_unused = neighbors(x, y).iter().any(|&(nx, ny)| !used_edges.contains(&edge_key(i, idx(nx, ny))));
+                let has_unused = neighbors(x, y)
+                    .iter()
+                    .any(|&(nx, ny)| !used_edges.contains(&edge_key(i, idx(nx, ny))));
                 if has_unused {
                     let p = walk((x, y), &mut used_edges, &degree);
                     if p.len() >= 2 {
@@ -104,7 +108,9 @@ pub fn trace_skeleton(mask: &[u8], width: usize, height: usize) -> Vec<Vec<Point
             if mask[i] != 1 {
                 continue;
             }
-            let has_unused = neighbors(x, y).iter().any(|&(nx, ny)| !used_edges.contains(&edge_key(i, idx(nx, ny))));
+            let has_unused = neighbors(x, y)
+                .iter()
+                .any(|&(nx, ny)| !used_edges.contains(&edge_key(i, idx(nx, ny))));
             if has_unused {
                 let p = walk((x, y), &mut used_edges, &degree);
                 if p.len() >= 2 {

@@ -6,9 +6,11 @@ pub mod event;
 pub mod testing;
 pub mod transport;
 
-pub use driver::{DeviceDriver, DriverState, FirmwareDriver, FirmwareInfo, MachineError, MAX_RESENDS};
-pub use testing::{DeviceSim, EbbSim, Fault, GrblSim, KatSim, MarlinSim, MockTransport};
+pub use driver::{
+    DeviceDriver, DriverState, FirmwareDriver, FirmwareInfo, MachineError, MAX_RESENDS,
+};
 pub use event::{EventSink, JobOutcome, MachineEvent};
-pub use transport::Transport;
+pub use testing::{DeviceSim, EbbSim, Fault, GrblSim, KatSim, MarlinSim, MockTransport};
 #[cfg(feature = "serial")]
 pub use transport::SerialTransport;
+pub use transport::Transport;

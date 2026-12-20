@@ -19,9 +19,15 @@ pub enum DeviceResponse {
     Ok,
     Error(String),
     Resend(u32),
-    Status { state: String, position: Option<Point> },
+    Status {
+        state: String,
+        position: Option<Point>,
+    },
     Info(String),
-    Setting { key: String, value: String },
+    Setting {
+        key: String,
+        value: String,
+    },
     Raw(String),
 }
 
@@ -99,7 +105,11 @@ pub struct DialectConfig {
 
 impl DialectConfig {
     pub fn new(profile: MachineProfile) -> Self {
-        Self { profile, start_gcode: String::new(), end_gcode: String::new() }
+        Self {
+            profile,
+            start_gcode: String::new(),
+            end_gcode: String::new(),
+        }
     }
 
     pub fn with_script(mut self, start: impl Into<String>, end: impl Into<String>) -> Self {
@@ -165,7 +175,10 @@ pub struct GrblDialect {
 
 impl GrblDialect {
     pub fn new(config: DialectConfig) -> Self {
-        Self { config, version: None }
+        Self {
+            config,
+            version: None,
+        }
     }
 
     /// 版本是否 >= 1.1（决定 `$J=` 点动与 `$30/$31/$6` 设置）。
@@ -175,8 +188,11 @@ impl GrblDialect {
     pub fn is_v11(&self) -> bool {
         match &self.version {
             Some(v) => {
-                let numeric: String =
-                    v.trim().chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+                let numeric: String = v
+                    .trim()
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '.')
+                    .collect();
                 numeric.parse::<f64>().map_or(true, |n| n >= 1.1)
             }
             None => true,
@@ -269,7 +285,10 @@ impl Dialect for GrblDialect {
             vec![format!("$J=G21G91X{}Y{}Z0F{feed}", delta.x, delta.y)]
         } else {
             // 0.9 无 $J=：相对移动后必须恢复 G90，避免后续绝对移动被解释为相对
-            vec![format!("G21G91X{}Y{}Z0F{feed}", delta.x, delta.y), "G90".into()]
+            vec![
+                format!("G21G91X{}Y{}Z0F{feed}", delta.x, delta.y),
+                "G90".into(),
+            ]
         }
     }
 
@@ -295,7 +314,10 @@ impl Dialect for GrblDialect {
             return vec![DeviceResponse::Ok];
         }
         if let Some(rest) = line.strip_prefix("Grbl") {
-            return vec![DeviceResponse::Info(line.to_string()), DeviceResponse::Raw(format!("version:{rest}"))];
+            return vec![
+                DeviceResponse::Info(line.to_string()),
+                DeviceResponse::Raw(format!("version:{rest}")),
+            ];
         }
         if line.starts_with('<') && line.ends_with('>') {
             let inner = &line[1..line.len() - 1];
@@ -303,7 +325,10 @@ impl Dialect for GrblDialect {
             let state = fields.next().unwrap_or("").to_string();
             let mut position = None;
             for field in fields {
-                if let Some(rest) = field.strip_prefix("MPos:").or_else(|| field.strip_prefix("Pos:")) {
+                if let Some(rest) = field
+                    .strip_prefix("MPos:")
+                    .or_else(|| field.strip_prefix("Pos:"))
+                {
                     let nums: Vec<&str> = rest.split(',').collect();
                     if nums.len() >= 2 {
                         if let (Ok(x), Ok(y)) = (nums[0].parse::<f64>(), nums[1].parse::<f64>()) {
@@ -324,7 +349,10 @@ impl Dialect for GrblDialect {
         if line.starts_with('$') && line.contains('=') {
             if let Some((key, value)) = line.split_once('=') {
                 let value = value.split_whitespace().next().unwrap_or("").to_string();
-                return vec![DeviceResponse::Setting { key: key.to_string(), value }];
+                return vec![DeviceResponse::Setting {
+                    key: key.to_string(),
+                    value,
+                }];
             }
         }
         if line.starts_with('[') && line.ends_with(']') {
@@ -506,7 +534,10 @@ impl Dialect for MarlinDialect {
         if line.starts_with("echo:") {
             return vec![DeviceResponse::Info(line.to_string())];
         }
-        if line.contains("FIRMWARE_NAME:Marlin") || line.starts_with("Marlin") || line.contains("K_AT") {
+        if line.contains("FIRMWARE_NAME:Marlin")
+            || line.starts_with("Marlin")
+            || line.contains("K_AT")
+        {
             return vec![DeviceResponse::Info(line.to_string())];
         }
         vec![DeviceResponse::Raw(line.to_string())]
@@ -547,7 +578,13 @@ impl EbbDialect {
     }
 
     /// 原 `machine.ebb.b.a(dx, dy, speed, is_steps, residual, out_steps)` 的移植。
-    fn move_command(&mut self, dx: f64, dy: f64, speed_mm_min: f64, units_are_steps: bool) -> Option<String> {
+    fn move_command(
+        &mut self,
+        dx: f64,
+        dy: f64,
+        speed_mm_min: f64,
+        units_are_steps: bool,
+    ) -> Option<String> {
         let p = &self.config.profile;
         let steps_per_mm = f64::from(p.mm_to_steps).max(1.0);
         // 速度换算：mm/min → 步/秒，上限 25000 步/秒；
@@ -617,9 +654,12 @@ impl Dialect for EbbDialect {
         // 反向回退累计步数（b.a(-e, -f, jogSpeed, 1, null)）
         let (sx, sy) = self.sent_steps;
         if sx != 0 || sy != 0 {
-            if let Some(cmd) =
-                self.move_command(-(sx as f64), -(sy as f64), f64::from(self.config.profile.jog_speed), true)
-            {
+            if let Some(cmd) = self.move_command(
+                -(sx as f64),
+                -(sy as f64),
+                f64::from(self.config.profile.jog_speed),
+                true,
+            ) {
                 lines.push(cmd);
             }
         }
@@ -818,7 +858,11 @@ mod tests {
     }
 
     fn options() -> PlanOptions {
-        PlanOptions { feed_rate: 1000, jog_speed: 2000, ..PlanOptions::default() }
+        PlanOptions {
+            feed_rate: 1000,
+            jog_speed: 2000,
+            ..PlanOptions::default()
+        }
     }
 
     #[test]
@@ -854,10 +898,17 @@ mod tests {
     fn grbl_jog_and_settings_depend_on_version() {
         let mut d = GrblDialect::new(DialectConfig::new(profile(Firmware::Grbl)));
         d.version = Some("1.1".into());
-        assert_eq!(d.jog(Point::new(1.0, 2.0), 500), vec!["$J=G21G91X1Y2Z0F500".to_string()]);
+        assert_eq!(
+            d.jog(Point::new(1.0, 2.0), 500),
+            vec!["$J=G21G91X1Y2Z0F500".to_string()]
+        );
         assert_eq!(
             d.apply_settings(),
-            vec!["$30=12000".to_string(), "$31=18000".to_string(), "$6=1".to_string()]
+            vec![
+                "$30=12000".to_string(),
+                "$31=18000".to_string(),
+                "$6=1".to_string()
+            ]
         );
         d.version = Some("0.9".into());
         assert_eq!(
@@ -880,7 +931,10 @@ mod tests {
         );
         d.version = Some("1.1h".into());
         assert!(d.is_v11());
-        assert_eq!(d.jog(Point::new(1.0, 2.0), 500), vec!["$J=G21G91X1Y2Z0F500".to_string()]);
+        assert_eq!(
+            d.jog(Point::new(1.0, 2.0), 500),
+            vec!["$J=G21G91X1Y2Z0F500".to_string()]
+        );
         // 无法解析的版本按新版兜底
         d.version = Some("unknown".into());
         assert!(d.is_v11());
@@ -889,7 +943,10 @@ mod tests {
     #[test]
     fn ebb_extra_wait_covers_motion_duration() {
         let d = EbbDialect::new(DialectConfig::new(profile(Firmware::Ebb)));
-        assert_eq!(d.command_extra_wait("XM,30000,1000,2000"), Duration::from_millis(30000));
+        assert_eq!(
+            d.command_extra_wait("XM,30000,1000,2000"),
+            Duration::from_millis(30000)
+        );
         assert_eq!(d.command_extra_wait("SP,0,200"), Duration::from_millis(200));
         assert_eq!(d.command_extra_wait("SC,4,12000"), Duration::ZERO);
         assert_eq!(d.command_extra_wait("V"), Duration::ZERO);
@@ -914,17 +971,32 @@ mod tests {
     fn grbl_parse_responses() {
         let d = GrblDialect::new(DialectConfig::new(profile(Firmware::Grbl)));
         assert_eq!(d.parse("ok"), vec![DeviceResponse::Ok]);
-        assert_eq!(d.parse("error:20"), vec![DeviceResponse::Error("error20".into())]);
+        assert_eq!(
+            d.parse("error:20"),
+            vec![DeviceResponse::Error("error20".into())]
+        );
         assert_eq!(
             d.parse("$30=12000 (max spindle speed)"),
-            vec![DeviceResponse::Setting { key: "$30".into(), value: "12000".into() }]
+            vec![DeviceResponse::Setting {
+                key: "$30".into(),
+                value: "12000".into()
+            }]
         );
         assert_eq!(
             d.parse("<Idle|MPos:1.000,2.500,0.000|FS:0,0>"),
-            vec![DeviceResponse::Status { state: "Idle".into(), position: Some(Point::new(1.0, 2.5)) }]
+            vec![DeviceResponse::Status {
+                state: "Idle".into(),
+                position: Some(Point::new(1.0, 2.5))
+            }]
         );
-        assert!(matches!(d.parse("Grbl 1.1f ['$' for help]")[0], DeviceResponse::Info(_)));
-        assert_eq!(d.parse("Some junk"), vec![DeviceResponse::Raw("Some junk".into())]);
+        assert!(matches!(
+            d.parse("Grbl 1.1f ['$' for help]")[0],
+            DeviceResponse::Info(_)
+        ));
+        assert_eq!(
+            d.parse("Some junk"),
+            vec![DeviceResponse::Raw("Some junk".into())]
+        );
         assert_eq!(d.reset_bytes(), Some(vec![0x18]));
     }
 
@@ -963,8 +1035,14 @@ mod tests {
         assert!(text.starts_with("G0 X10.000Y20.000F2000\nG1G90 E6F4000\n"));
         assert!(text.ends_with("G1G90 E0.2F4000\nG4 P200\nG0 X290 F3000\nG0 Y420 F8000\n"));
         // parse：K_AT 与 paper ready
-        assert_eq!(d.parse("K_AT v1.0"), vec![DeviceResponse::Info("K_AT v1.0".into())]);
-        assert_eq!(d.parse("paper ready"), vec![DeviceResponse::Info("paper ready".into())]);
+        assert_eq!(
+            d.parse("K_AT v1.0"),
+            vec![DeviceResponse::Info("K_AT v1.0".into())]
+        );
+        assert_eq!(
+            d.parse("paper ready"),
+            vec![DeviceResponse::Info("paper ready".into())]
+        );
         p.name.clear();
     }
 
@@ -973,9 +1051,15 @@ mod tests {
         let d = MarlinDialect::new(DialectConfig::new(profile(Firmware::Marlin)), false);
         assert_eq!(d.parse("ok"), vec![DeviceResponse::Ok]);
         assert_eq!(d.parse("Resend: 12"), vec![DeviceResponse::Resend(12)]);
-        assert_eq!(d.parse("Error:Printer halted"), vec![DeviceResponse::Error("Error:Printer halted".into())]);
+        assert_eq!(
+            d.parse("Error:Printer halted"),
+            vec![DeviceResponse::Error("Error:Printer halted".into())]
+        );
         assert!(matches!(d.parse("echo:busy")[0], DeviceResponse::Info(_)));
-        assert!(matches!(d.parse("FIRMWARE_NAME:Marlin 2.0")[0], DeviceResponse::Info(_)));
+        assert!(matches!(
+            d.parse("FIRMWARE_NAME:Marlin 2.0")[0],
+            DeviceResponse::Info(_)
+        ));
     }
 
     #[test]
@@ -1001,7 +1085,10 @@ mod tests {
         assert!(third[0].starts_with("XM,"), "third={:?}", third);
         // 解析
         assert_eq!(d.parse("OK"), vec![DeviceResponse::Ok]);
-        assert!(matches!(d.parse("EBB Version 3.0.2")[0], DeviceResponse::Info(_)));
+        assert!(matches!(
+            d.parse("EBB Version 3.0.2")[0],
+            DeviceResponse::Info(_)
+        ));
     }
 
     #[test]

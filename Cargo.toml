@@ -21,7 +21,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.82"
 license = "Proprietary"
 
 [workspace.dependencies]
@@ -37,18 +37,14 @@ wm-gcode = { path = "crates/wm-gcode" }
 wm-machine = { path = "crates/wm-machine" }
 wm-storage = { path = "crates/wm-storage" }
 wm-render = { path = "crates/wm-render" }
-wm-cloud = { path = "crates/wm-cloud" }
 wm-app = { path = "crates/wm-app" }
 
 # 外部依赖（按里程碑逐步启用）
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-anyhow = "1"
 async-trait = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "io-util", "time"] }
-tokio-util = "0.7"
-tracing = "0.1"
 
 [profile.release]
 lto = "thin"

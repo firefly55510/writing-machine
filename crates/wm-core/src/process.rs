@@ -150,7 +150,13 @@ pub struct EdgeParams {
 
 impl Default for EdgeParams {
     fn default() -> Self {
-        Self { denoise: 0, pdf_page: None, threshold: 0.5, thin: false, thin_threshold: 127 }
+        Self {
+            denoise: 0,
+            pdf_page: None,
+            threshold: 0.5,
+            thin: false,
+            thin_threshold: 127,
+        }
     }
 }
 
@@ -167,7 +173,11 @@ pub struct ThinningParams {
 
 impl Default for ThinningParams {
     fn default() -> Self {
-        Self { smooth: 2.0, simplify: 0.015, gray_threshold: 75 }
+        Self {
+            smooth: 2.0,
+            simplify: 0.015,
+            gray_threshold: 75,
+        }
     }
 }
 
@@ -213,7 +223,11 @@ pub struct LinesParams {
 
 impl Default for LinesParams {
     fn default() -> Self {
-        Self { tool_size: 3.0, scan_mode: ScanMode::Horizontal, gray_threshold: 153 }
+        Self {
+            tool_size: 3.0,
+            scan_mode: ScanMode::Horizontal,
+            gray_threshold: 153,
+        }
     }
 }
 
@@ -266,7 +280,11 @@ pub struct VectorParams {
 
 impl Default for VectorParams {
     fn default() -> Self {
-        Self { page: PageTemplate::default(), simplify_tolerance: 0.0, curve_fit: false }
+        Self {
+            page: PageTemplate::default(),
+            simplify_tolerance: 0.0,
+            curve_fit: false,
+        }
     }
 }
 

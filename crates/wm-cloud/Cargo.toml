@@ -11,4 +11,3 @@ default = []
 cloud = []
 
 [dependencies]
-wm-core.workspace = true

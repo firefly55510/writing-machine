@@ -44,7 +44,11 @@ pub fn decode(bytes: &[u8], max_size: u32) -> Result<Bitmap> {
         // ITU-R BT.601 亮度
         gray[i] = (0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b)) as u8;
     }
-    let mut bmp = Bitmap { width: w as usize, height: h as usize, gray };
+    let mut bmp = Bitmap {
+        width: w as usize,
+        height: h as usize,
+        gray,
+    };
     let max_dim = bmp.width.max(bmp.height) as u32;
     if max_size > 0 && max_dim > max_size {
         let scale = f64::from(max_size) / f64::from(max_dim);
@@ -53,7 +57,11 @@ pub fn decode(bytes: &[u8], max_size: u32) -> Result<Bitmap> {
         let src = image::GrayImage::from_raw(w, h, bmp.gray.clone())
             .ok_or_else(|| Error::InvalidData("灰度缓冲尺寸不符".into()))?;
         let resized = image::imageops::resize(&src, nw, nh, image::imageops::FilterType::Triangle);
-        bmp = Bitmap { width: nw as usize, height: nh as usize, gray: resized.into_raw() };
+        bmp = Bitmap {
+            width: nw as usize,
+            height: nh as usize,
+            gray: resized.into_raw(),
+        };
     }
     Ok(bmp)
 }
@@ -85,11 +93,11 @@ pub fn box_blur(gray: &[u8], width: usize, height: usize, window: usize) -> Vec<
             if x + 1 < width {
                 let nx0 = (x + 1).saturating_sub(r);
                 let nx1 = (x + 1 + r).min(width - 1);
-                for i in x0..nx0 {
-                    sum -= u32::from(row[i]);
+                for &v in &row[x0..nx0] {
+                    sum -= u32::from(v);
                 }
-                for i in (x1 + 1)..=nx1 {
-                    sum += u32::from(row[i]);
+                for &v in &row[(x1 + 1)..=nx1] {
+                    sum += u32::from(v);
                 }
                 x1 = nx1;
             }
@@ -150,7 +158,10 @@ mod tests {
                 for x in 0..w {
                     let x0 = (x as isize - r).max(0) as usize;
                     let x1 = (x as isize + r).min(w as isize - 1) as usize;
-                    let sum: u32 = gray[y * w + x0..=y * w + x1].iter().map(|&v| u32::from(v)).sum();
+                    let sum: u32 = gray[y * w + x0..=y * w + x1]
+                        .iter()
+                        .map(|&v| u32::from(v))
+                        .sum();
                     tmp[y * w + x] = (sum / (x1 - x0 + 1) as u32) as u8;
                 }
             }
@@ -168,9 +179,19 @@ mod tests {
 
     #[test]
     fn decode_png_and_downscale() {
-        let img = image::GrayImage::from_fn(20, 10, |x, _| if x < 10 { image::Luma([0u8]) } else { image::Luma([255u8]) });
+        let img = image::GrayImage::from_fn(20, 10, |x, _| {
+            if x < 10 {
+                image::Luma([0u8])
+            } else {
+                image::Luma([255u8])
+            }
+        });
         let mut bytes = Vec::new();
-        img.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
         let bmp = decode(&bytes, 10).unwrap();
         assert_eq!(bmp.width, 10);
         assert_eq!(bmp.height, 5);

@@ -6,9 +6,7 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use wm_core::{
-    Align, Artwork, Error, Page, PageTemplate, Point, Result, Size, Stroke, TextParams,
-};
+use wm_core::{Align, Artwork, Error, Page, PageTemplate, Point, Result, Size, Stroke, TextParams};
 use wm_font::{FontLibrary, Gfont};
 
 use crate::text::layout_text;
@@ -162,7 +160,11 @@ impl CopyTemplate {
 }
 
 /// 模板排版：每个文本框取其矩形内第一页（超出部分裁剪）。
-pub fn layout_template(tpl: &CopyTemplate, fonts: &FontLibrary, default_font: Option<&Gfont>) -> Result<Artwork> {
+pub fn layout_template(
+    tpl: &CopyTemplate,
+    fonts: &FontLibrary,
+    default_font: Option<&Gfont>,
+) -> Result<Artwork> {
     let page = tpl.effective_page();
     let mut strokes: Vec<Stroke> = Vec::new();
     for item in &tpl.items {
@@ -197,16 +199,30 @@ pub fn layout_template(tpl: &CopyTemplate, fonts: &FontLibrary, default_font: Op
         if let Ok(art) = layout_text(&item.text, &tp, font) {
             if let Some(p) = art.pages.first() {
                 for s in &p.strokes {
-                    let pts = s.points.iter().map(|pt| Point::new(pt.x + item.x, pt.y + item.y)).collect();
+                    let pts = s
+                        .points
+                        .iter()
+                        .map(|pt| Point::new(pt.x + item.x, pt.y + item.y))
+                        .collect();
                     strokes.push(Stroke::new(pts, s.closed));
                 }
             }
         }
     }
-    Ok(Artwork { pages: vec![Page { label: None, size: Size::new(page.width, page.height), strokes }] })
+    Ok(Artwork {
+        pages: vec![Page {
+            label: None,
+            size: Size::new(page.width, page.height),
+            strokes,
+        }],
+    })
 }
 
-fn resolve_item_font<'a>(item: &TextItem, fonts: &'a FontLibrary, default: Option<&'a Gfont>) -> Option<&'a Gfont> {
+fn resolve_item_font<'a>(
+    item: &TextItem,
+    fonts: &'a FontLibrary,
+    default: Option<&'a Gfont>,
+) -> Option<&'a Gfont> {
     if let Some(key) = item.font.as_deref().filter(|s| !s.is_empty()) {
         if let Some(f) = fonts.find(key) {
             return Some(f);
@@ -224,20 +240,38 @@ mod tests {
     use wm_font::Glyph;
 
     fn font() -> Gfont {
-        let sq = |c: char| Glyph::from_raw(c, &[0.0f32, -10.0, 10.0, -10.0, 10.0, 0.0, 0.0, 0.0, 0.0, -10.0], &[0, 1, 1, 1, 1]);
+        let sq = |c: char| {
+            Glyph::from_raw(
+                c,
+                &[0.0f32, -10.0, 10.0, -10.0, 10.0, 0.0, 0.0, 0.0, 0.0, -10.0],
+                &[0, 1, 1, 1, 1],
+            )
+        };
         Gfont::from_glyphs("demo", "演示", 100, vec![sq('中'), sq('文')])
     }
 
     #[test]
     fn template_places_items() {
         let tpl = CopyTemplate {
-            items: vec![TextItem { x: 10.0, y: 20.0, w: 80.0, h: 30.0, text: "中文".into(), ..Default::default() }],
+            items: vec![TextItem {
+                x: 10.0,
+                y: 20.0,
+                w: 80.0,
+                h: 30.0,
+                text: "中文".into(),
+                ..Default::default()
+            }],
             ..Default::default()
         };
         let fonts = FontLibrary::new(vec![font()]);
         let art = layout_template(&tpl, &fonts, None).unwrap();
         assert_eq!(art.pages[0].strokes.len(), 2);
-        let min_x = art.pages[0].strokes.iter().flat_map(|s| &s.points).map(|p| p.x).fold(f64::INFINITY, f64::min);
+        let min_x = art.pages[0]
+            .strokes
+            .iter()
+            .flat_map(|s| &s.points)
+            .map(|p| p.x)
+            .fold(f64::INFINITY, f64::min);
         assert!(min_x >= 10.0);
     }
 
@@ -246,7 +280,12 @@ mod tests {
         let tpl = CopyTemplate {
             items: vec![TextItem {
                 text: "中文".into(),
-                indent: Indent { kind: IndentKind::FirstLine, value: 8.0, left: 2.0, right: 2.0 },
+                indent: Indent {
+                    kind: IndentKind::FirstLine,
+                    value: 8.0,
+                    left: 2.0,
+                    right: 2.0,
+                },
                 ..Default::default()
             }],
             ..Default::default()
@@ -278,7 +317,10 @@ mod tests {
 
     #[test]
     fn horizontal_swaps_page() {
-        let tpl = CopyTemplate { vertical: false, ..Default::default() };
+        let tpl = CopyTemplate {
+            vertical: false,
+            ..Default::default()
+        };
         let p = tpl.effective_page();
         assert!(p.width > p.height);
     }

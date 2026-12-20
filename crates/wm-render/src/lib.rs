@@ -4,7 +4,9 @@
 //! 预乘与非预乘一致）。页面坐标 mm → 屏幕像素：`px = mm × scale + offset`。
 #![forbid(unsafe_code)]
 
-use tiny_skia::{Color, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke as SkStroke, Transform};
+use tiny_skia::{
+    Color, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke as SkStroke, Transform,
+};
 use wm_core::{Artwork, Page, Size};
 
 /// 栅格预览的视口参数。
@@ -19,7 +21,13 @@ pub struct Viewport {
 
 impl Default for Viewport {
     fn default() -> Self {
-        Self { width_px: 800, height_px: 1000, scale: 1.0, offset_x: 0.0, offset_y: 0.0 }
+        Self {
+            width_px: 800,
+            height_px: 1000,
+            scale: 1.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
+        }
     }
 }
 
@@ -28,17 +36,34 @@ impl Viewport {
     pub fn fit(page: Size, width_px: u32, height_px: u32, margin_px: f64) -> Self {
         let avail_w = (f64::from(width_px) - 2.0 * margin_px).max(1.0);
         let avail_h = (f64::from(height_px) - 2.0 * margin_px).max(1.0);
-        let sx = if page.width > 0.0 { avail_w / page.width } else { 1.0 };
-        let sy = if page.height > 0.0 { avail_h / page.height } else { 1.0 };
+        let sx = if page.width > 0.0 {
+            avail_w / page.width
+        } else {
+            1.0
+        };
+        let sy = if page.height > 0.0 {
+            avail_h / page.height
+        } else {
+            1.0
+        };
         let scale = sx.min(sy);
         let offset_x = (f64::from(width_px) - page.width * scale) / 2.0;
         let offset_y = (f64::from(height_px) - page.height * scale) / 2.0;
-        Self { width_px, height_px, scale, offset_x, offset_y }
+        Self {
+            width_px,
+            height_px,
+            scale,
+            offset_x,
+            offset_y,
+        }
     }
 
     /// 页面坐标（mm）→ 像素坐标。
     pub fn to_pixel(&self, x: f64, y: f64) -> (f64, f64) {
-        (x * self.scale + self.offset_x, y * self.scale + self.offset_y)
+        (
+            x * self.scale + self.offset_x,
+            y * self.scale + self.offset_y,
+        )
     }
 }
 
@@ -53,8 +78,9 @@ pub enum RenderError {
 
 /// 把一页栅格化为 `Pixmap`（白底黑线）。
 pub fn render_page(page: &Page, viewport: &Viewport) -> Result<Pixmap, RenderError> {
-    let mut pixmap = Pixmap::new(viewport.width_px, viewport.height_px)
-        .ok_or(RenderError::InvalidViewport(viewport.width_px, viewport.height_px))?;
+    let mut pixmap = Pixmap::new(viewport.width_px, viewport.height_px).ok_or(
+        RenderError::InvalidViewport(viewport.width_px, viewport.height_px),
+    )?;
     pixmap.fill(Color::WHITE);
 
     // 线宽：随缩放变化，限制在 1~6px，保证缩略图仍可见、大图不过粗
@@ -81,7 +107,10 @@ pub fn render_page(page: &Page, viewport: &Viewport) -> Result<Pixmap, RenderErr
     if let Some(path) = frame.finish() {
         let mut border = Paint::default();
         border.set_color_rgba8(190, 190, 190, 255);
-        let border_stroke = SkStroke { width: 1.0, ..Default::default() };
+        let border_stroke = SkStroke {
+            width: 1.0,
+            ..Default::default()
+        };
         pixmap.stroke_path(&path, &border, &border_stroke, Transform::identity(), None);
     }
 
@@ -117,7 +146,9 @@ pub fn render_page_rgba(page: &Page, viewport: &Viewport) -> Vec<u8> {
 /// 把一页渲染为 PNG 字节。
 pub fn render_page_png(page: &Page, viewport: &Viewport) -> Result<Vec<u8>, RenderError> {
     let pixmap = render_page(page, viewport)?;
-    pixmap.encode_png().map_err(|e| RenderError::Png(e.to_string()))
+    pixmap
+        .encode_png()
+        .map_err(|e| RenderError::Png(e.to_string()))
 }
 
 /// 渲染第一页为 PNG（多页作业的预览默认取首页）。
@@ -126,17 +157,24 @@ pub fn render_artwork_png(artwork: &Artwork, viewport: &Viewport) -> Result<Vec<
         Some(page) => render_page_png(page, viewport),
         None => {
             // 空结果：输出白图
-            let mut pixmap = Pixmap::new(viewport.width_px, viewport.height_px)
-                .ok_or(RenderError::InvalidViewport(viewport.width_px, viewport.height_px))?;
+            let mut pixmap = Pixmap::new(viewport.width_px, viewport.height_px).ok_or(
+                RenderError::InvalidViewport(viewport.width_px, viewport.height_px),
+            )?;
             pixmap.fill(Color::WHITE);
-            pixmap.encode_png().map_err(|e| RenderError::Png(e.to_string()))
+            pixmap
+                .encode_png()
+                .map_err(|e| RenderError::Png(e.to_string()))
         }
     }
 }
 
 /// 整份结果的缩略图（`size_px × size_px` RGBA，白底；多页取首页）。
 pub fn render_thumbnail(artwork: &Artwork, size_px: u32) -> Vec<u8> {
-    let default_page = Page { label: None, size: Size::new(210.0, 297.0), strokes: Vec::new() };
+    let default_page = Page {
+        label: None,
+        size: Size::new(210.0, 297.0),
+        strokes: Vec::new(),
+    };
     let page = artwork.pages.first().unwrap_or(&default_page);
     let viewport = Viewport::fit(page.size, size_px, size_px, 2.0);
     render_page_rgba(page, &viewport)
@@ -144,7 +182,11 @@ pub fn render_thumbnail(artwork: &Artwork, size_px: u32) -> Vec<u8> {
 
 /// 整份结果的缩略图 PNG（`size_px × size_px`）。
 pub fn render_thumbnail_png(artwork: &Artwork, size_px: u32) -> Result<Vec<u8>, RenderError> {
-    let default_page = Page { label: None, size: Size::new(210.0, 297.0), strokes: Vec::new() };
+    let default_page = Page {
+        label: None,
+        size: Size::new(210.0, 297.0),
+        strokes: Vec::new(),
+    };
     let page = artwork.pages.first().unwrap_or(&default_page);
     let viewport = Viewport::fit(page.size, size_px, size_px, 2.0);
     render_page_png(page, &viewport)
@@ -174,12 +216,21 @@ mod tests {
     #[test]
     fn renders_line_on_white_background() {
         let page = line_page();
-        let vp = Viewport { width_px: 100, height_px: 100, scale: 1.0, offset_x: 0.0, offset_y: 0.0 };
+        let vp = Viewport {
+            width_px: 100,
+            height_px: 100,
+            scale: 1.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
+        };
         let rgba = render_page_rgba(&page, &vp);
         assert_eq!(rgba.len(), 100 * 100 * 4);
         // 线经过 (50,50) → 深色
         let (r, g, b, a) = pixel(&rgba, 100, 50, 50);
-        assert!(r < 80 && g < 80 && b < 80 && a == 255, "center=({r},{g},{b},{a})");
+        assert!(
+            r < 80 && g < 80 && b < 80 && a == 255,
+            "center=({r},{g},{b},{a})"
+        );
         // 远离线的角落 → 白色
         let (r, g, b, a) = pixel(&rgba, 100, 2, 97);
         assert_eq!((r, g, b, a), (255, 255, 255, 255));
@@ -215,13 +266,24 @@ mod tests {
 
     #[test]
     fn invalid_viewport_returns_error() {
-        let err = render_page_png(&line_page(), &Viewport { width_px: 0, height_px: 0, scale: 1.0, offset_x: 0.0, offset_y: 0.0 });
+        let err = render_page_png(
+            &line_page(),
+            &Viewport {
+                width_px: 0,
+                height_px: 0,
+                scale: 1.0,
+                offset_x: 0.0,
+                offset_y: 0.0,
+            },
+        );
         assert!(matches!(err, Err(RenderError::InvalidViewport(0, 0))));
     }
 
     #[test]
     fn thumbnail_has_requested_size() {
-        let artwork = Artwork { pages: vec![line_page()] };
+        let artwork = Artwork {
+            pages: vec![line_page()],
+        };
         let thumb = render_thumbnail(&artwork, 64);
         assert_eq!(thumb.len(), 64 * 64 * 4);
         // 缩略图不透明且含有深色像素（线条可见）
@@ -233,7 +295,17 @@ mod tests {
 
     #[test]
     fn empty_artwork_renders_blank_png() {
-        let png = render_artwork_png(&Artwork::default(), &Viewport { width_px: 32, height_px: 32, scale: 1.0, offset_x: 0.0, offset_y: 0.0 }).unwrap();
+        let png = render_artwork_png(
+            &Artwork::default(),
+            &Viewport {
+                width_px: 32,
+                height_px: 32,
+                scale: 1.0,
+                offset_x: 0.0,
+                offset_y: 0.0,
+            },
+        )
+        .unwrap();
         assert_eq!(&png[..4], b"\x89PNG");
     }
 
@@ -243,11 +315,22 @@ mod tests {
             label: None,
             size: Size::new(100.0, 100.0),
             strokes: vec![Stroke::new(
-                vec![Point::new(20.0, 20.0), Point::new(80.0, 20.0), Point::new(80.0, 80.0), Point::new(20.0, 80.0)],
+                vec![
+                    Point::new(20.0, 20.0),
+                    Point::new(80.0, 20.0),
+                    Point::new(80.0, 80.0),
+                    Point::new(20.0, 80.0),
+                ],
                 true,
             )],
         };
-        let vp = Viewport { width_px: 100, height_px: 100, scale: 1.0, offset_x: 0.0, offset_y: 0.0 };
+        let vp = Viewport {
+            width_px: 100,
+            height_px: 100,
+            scale: 1.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
+        };
         let rgba = render_page_rgba(&page, &vp);
         // 闭合边（左竖边）中点 (20,50) 应被绘制（1px 线宽跨 19.5..20.5，像素 20 为抗锯齿灰）
         let (r, _, _, _) = pixel(&rgba, 100, 20, 50);

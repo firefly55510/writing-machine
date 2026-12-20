@@ -75,7 +75,9 @@ impl Defaults {
         for raw in text.lines() {
             let line = raw.trim_end_matches('\r');
             let trimmed = line.trim_start();
-            if logical.is_empty() && (trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!')) {
+            if logical.is_empty()
+                && (trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!'))
+            {
                 continue;
             }
             if let Some(stripped) = line.strip_suffix('\\') {
@@ -112,19 +114,31 @@ impl Defaults {
     }
 
     pub fn get_str(&self, key: &str, default: &str) -> String {
-        self.values.get(key).cloned().unwrap_or_else(|| default.to_string())
+        self.values
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| default.to_string())
     }
 
     pub fn get_i32(&self, key: &str, default: i32) -> i32 {
-        self.values.get(key).and_then(|v| v.trim().parse().ok()).unwrap_or(default)
+        self.values
+            .get(key)
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(default)
     }
 
     pub fn get_f64(&self, key: &str, default: f64) -> f64 {
-        self.values.get(key).and_then(|v| v.trim().parse().ok()).unwrap_or(default)
+        self.values
+            .get(key)
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(default)
     }
 
     pub fn get_bool(&self, key: &str, default: bool) -> bool {
-        self.values.get(key).map(|v| v.trim().eq_ignore_ascii_case("true")).unwrap_or(default)
+        self.values
+            .get(key)
+            .map(|v| v.trim().eq_ignore_ascii_case("true"))
+            .unwrap_or(default)
     }
 
     /// 导出全部键值（供 `wm selfcheck` / 调试显示）。
@@ -136,8 +150,12 @@ impl Defaults {
     pub fn apply_to_settings(&self, settings: &mut AppSettings) {
         settings.feed_rate = self.get_i32("feed_rate", settings.feed_rate as i32).max(0) as u32;
         settings.jog_speed = self.get_i32("jog_speed", settings.jog_speed as i32).max(0) as u32;
-        settings.tool_on_delay = self.get_f64("tool_on_delay", settings.tool_on_delay).max(0.0);
-        settings.tool_off_delay = self.get_f64("tool_off_delay", settings.tool_off_delay).max(0.0);
+        settings.tool_on_delay = self
+            .get_f64("tool_on_delay", settings.tool_on_delay)
+            .max(0.0);
+        settings.tool_off_delay = self
+            .get_f64("tool_off_delay", settings.tool_off_delay)
+            .max(0.0);
         settings.auto_connect = self.get_bool("auto_connect", settings.auto_connect);
         settings.single_step = self.get_bool("single_step_command", settings.single_step);
         settings.auto_set_zero = self.get_bool("auto_set_zero", settings.auto_set_zero);
@@ -157,8 +175,12 @@ impl Defaults {
         profile.firmware = firmware;
         profile.feed_rate = self.get_i32("feed_rate", profile.feed_rate as i32).max(0) as u32;
         profile.jog_speed = self.get_i32("jog_speed", profile.jog_speed as i32).max(0) as u32;
-        profile.tool_on_delay = self.get_f64("tool_on_delay", profile.tool_on_delay).max(0.0);
-        profile.tool_off_delay = self.get_f64("tool_off_delay", profile.tool_off_delay).max(0.0);
+        profile.tool_on_delay = self
+            .get_f64("tool_on_delay", profile.tool_on_delay)
+            .max(0.0);
+        profile.tool_off_delay = self
+            .get_f64("tool_off_delay", profile.tool_off_delay)
+            .max(0.0);
         profile.baud = self.get_i32("baud", profile.baud as i32).max(0) as u32;
         profile.mm_to_steps = self.get_i32("mm_to_steps", profile.mm_to_steps).max(1);
         profile.servo_speed = self.get_i32("servo_speed", profile.servo_speed).max(1);
@@ -193,12 +215,18 @@ impl Defaults {
         profile.transform.swap_xy = self.get_bool("axe_rev_xy", profile.transform.swap_xy);
         profile.transform.invert_x = self.get_bool("axe_reverse_x", profile.transform.invert_x);
         profile.transform.invert_y = self.get_bool("axe_reverse_y", profile.transform.invert_y);
-        profile.transform.origin = Origin::from_code(self.get_i32("axe_pos", profile.transform.origin.code()));
+        profile.transform.origin =
+            Origin::from_code(self.get_i32("axe_pos", profile.transform.origin.code()));
     }
 }
 
 fn parse_pen_mode(text: &str) -> PenMode {
-    match text.trim().to_ascii_lowercase().replace(['_', '-'], "").as_str() {
+    match text
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['_', '-'], "")
+        .as_str()
+    {
         "servo" => PenMode::Servo,
         "servobachin" => PenMode::ServoBachin,
         "stepper" => PenMode::Stepper,
@@ -217,7 +245,11 @@ fn split_entry(line: &str) -> Option<(String, String)> {
     let split_at = trimmed.find(['=', ':'])?;
     let key = trimmed[..split_at].trim().to_string();
     let value = trimmed[split_at + 1..].trim();
-    let unescaped = value.replace("\\:", ":").replace("\\=", "=").replace("\\n", "\n").replace("\\t", "\t");
+    let unescaped = value
+        .replace("\\:", ":")
+        .replace("\\=", "=")
+        .replace("\\n", "\n")
+        .replace("\\t", "\t");
     Some((key, unescaped))
 }
 
@@ -239,7 +271,9 @@ mod tests {
 
     #[test]
     fn parse_overrides_and_applies() {
-        let d = Defaults::parse("# comment\ngrbl_type=Stepper\nzOn=1.5\naxe_pos=3\naxe_rev_xy=true\nfeed_rate=2000\n");
+        let d = Defaults::parse(
+            "# comment\ngrbl_type=Stepper\nzOn=1.5\naxe_pos=3\naxe_rev_xy=true\nfeed_rate=2000\n",
+        );
         let mut profile = MachineProfile::default();
         d.apply_to_profile(&mut profile);
         assert_eq!(profile.firmware, Firmware::Grbl);
@@ -280,7 +314,9 @@ mod tests {
                     .join("../../../kuixian-engraving/runtime/default.properties")
             });
         if !path.exists() {
-            eprintln!("跳过运行时配置测试：未找到 default.properties（可用 WM_TEST_RUNTIME_DIR 指定）");
+            eprintln!(
+                "跳过运行时配置测试：未找到 default.properties（可用 WM_TEST_RUNTIME_DIR 指定）"
+            );
             return;
         }
         let d = Defaults::load(&path).unwrap();
