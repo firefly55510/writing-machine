@@ -38,6 +38,27 @@ pub struct Toolpath {
     pub actions: Vec<Action>,
 }
 
+/// 每页在 [`plan`] 生成的动作序列中占用的区间（按页顺序；无笔画/空页为空区间）。
+///
+/// 与 [`plan`] 的逐笔计数规则保持一致：每个非空笔画固定产生 PenUp + Rapid + PenDown
+/// 以及 `points.len() - 1` 条走线（闭合笔画补 1 条回首点）。
+pub fn page_action_ranges(artwork: &Artwork) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::with_capacity(artwork.pages.len());
+    let mut start = 0usize;
+    for page in &artwork.pages {
+        let mut count = 0usize;
+        for stroke in &page.strokes {
+            if stroke.points.is_empty() {
+                continue;
+            }
+            count += 3 + (stroke.points.len() - 1) + usize::from(stroke.closed);
+        }
+        ranges.push(start..start + count);
+        start += count;
+    }
+    ranges
+}
+
 /// 逐页逐笔生成动作：抬笔 → 空移到起笔点 → 落笔 → 走线（闭合笔补回首点）→ 下一笔前抬笔。
 ///
 /// 坐标经 `PlanOptions::transform` 变换；连续重复的抬笔由下游发射器按状态去重。
@@ -116,6 +137,60 @@ mod tests {
                 feed: 1500
             })
         );
+    }
+
+    #[test]
+    fn page_action_ranges_cover_multi_page_actions() {
+        use wm_core::Page;
+        let page0 = Page {
+            label: None,
+            size: Size::new(100.0, 100.0),
+            strokes: vec![
+                Stroke::new(vec![Point::new(0.0, 0.0), Point::new(5.0, 0.0)], false),
+                // 空笔画不产生动作
+                Stroke::new(Vec::new(), false),
+                Stroke::new(
+                    vec![
+                        Point::new(0.0, 0.0),
+                        Point::new(10.0, 0.0),
+                        Point::new(10.0, 10.0),
+                    ],
+                    true,
+                ),
+            ],
+        };
+        let page1 = Page {
+            label: None,
+            size: Size::new(200.0, 150.0),
+            strokes: vec![Stroke::new(
+                vec![
+                    Point::new(1.0, 1.0),
+                    Point::new(2.0, 1.0),
+                    Point::new(3.0, 2.0),
+                    Point::new(4.0, 3.0),
+                ],
+                false,
+            )],
+        };
+        let artwork = Artwork {
+            pages: vec![page0, page1],
+        };
+        let options = PlanOptions::default();
+        let ranges = page_action_ranges(&artwork);
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(ranges[0].start, 0);
+        assert_eq!(ranges[0].end, ranges[1].start);
+        let all = plan(&artwork, &options).actions.len();
+        assert_eq!(ranges[1].end, all);
+
+        // 各页区间长度应与单独规划该页的动作数一致
+        for (i, range) in ranges.iter().enumerate() {
+            let solo = Artwork {
+                pages: vec![artwork.pages[i].clone()],
+            };
+            let solo_len = plan(&solo, &options).actions.len();
+            assert_eq!(range.len(), solo_len, "page {i}");
+        }
     }
 
     #[test]

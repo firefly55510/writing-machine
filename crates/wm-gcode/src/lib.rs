@@ -12,5 +12,5 @@ pub use dialect::{
     dialect_for, emit_program, DeviceResponse, Dialect, DialectConfig, EbbDialect, GrblDialect,
     MarlinDialect,
 };
-pub use plan::{plan, Action, PlanOptions, Toolpath};
+pub use plan::{page_action_ranges, plan, Action, PlanOptions, Toolpath};
 pub use validate::{validate_job, IssueCode, JobStats, JobValidation, ValidationIssue};

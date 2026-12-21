@@ -8,23 +8,24 @@
 //! 后台 worker / 设备任务执行，UI 线程只负责提交任务、取回结果和刷新状态。
 #![forbid(unsafe_code)]
 
+mod canvas;
 mod tabs;
 
-use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use tabs::{Job, Tab, TabState};
 use wm_app::{
     list_serial_ports, AppService, ConnectRequest, ConnectTarget, Defaults, DeviceCommand,
     DeviceOutcome, DeviceResult, DeviceSession, JobOutcome, JobValidation, MachineEvent,
-    PreviewWorker, ProcessJob, SessionState, Toolpath, WorkerOutcome, Workspace,
+    PreviewWorker, ProcessJob, Project, ProjectService, SessionState, Simulation, Toolpath,
+    WorkerOutcome, Workspace, PROJECT_EXTENSION, PROJECT_VERSION,
 };
 use wm_core::{CoordTransform, Firmware, PenMode};
-
-const PREVIEW_W: u32 = 640;
-const PREVIEW_H: u32 = 840;
 
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(124, 140, 248);
 const PANEL: egui::Color32 = egui::Color32::from_rgb(24, 27, 34);
@@ -44,6 +45,62 @@ enum ConnectMode {
     Simulator,
     Serial,
 }
+
+/// 有未保存修改时，等待用户选择「保存 / 不保存 / 取消」前想执行的动作。
+#[derive(Debug, Clone)]
+enum PendingAction {
+    New,
+    Open(PathBuf),
+    OpenDialog,
+    Close,
+}
+
+impl PendingAction {
+    fn description(&self) -> &'static str {
+        match self {
+            PendingAction::New => "新建项目",
+            PendingAction::Open(_) | PendingAction::OpenDialog => "打开其他项目",
+            PendingAction::Close => "关闭窗口",
+        }
+    }
+}
+
+/// 后台项目文件任务（打开 / 保存 / 自动保存 / 启动检查自动保存）的结果。
+enum ProjectIoOutcome {
+    Opened {
+        path: PathBuf,
+        result: wm_core::Result<Project>,
+        recent: Vec<PathBuf>,
+    },
+    Saved {
+        path: PathBuf,
+        result: wm_core::Result<()>,
+        /// 提交保存时的轻量快照：保存成功即以此作为新的“已保存基准”。
+        snapshot: LightSnapshot,
+        /// 保存成功后要继续执行的动作（如关闭窗口前保存）。
+        after: Option<PendingAction>,
+        recent: Option<Vec<PathBuf>>,
+    },
+    Autosaved {
+        result: wm_core::Result<()>,
+    },
+    RecoveryChecked {
+        result: wm_core::Result<Option<Project>>,
+    },
+}
+
+/// 用于 dirty 判定与保存基准的轻量项目快照（不含资产字节，仅含指纹）。
+#[derive(Debug, Clone, PartialEq)]
+struct LightSnapshot {
+    /// 剥离了 `tabs.file_data` 与资产清单的项目副本。
+    project: Project,
+    /// 当前内嵌资产指纹：`(字节长度, SHA-256)`；无资产为 `None`。
+    asset: Option<(usize, String)>,
+}
+
+/// 自动保存触发间隔（秒）与改动静默后写入阈值（秒）。
+const AUTOSAVE_PERIOD: Duration = Duration::from_secs(60);
+const AUTOSAVE_QUIET: Duration = Duration::from_secs(5);
 
 /// 串口常用波特率。
 const COMMON_BAUDS: [u32; 5] = [115_200, 250_000, 9_600, 57_600, 230_400];
@@ -89,6 +146,35 @@ fn format_duration(secs: f64) -> String {
     } else {
         format!("{secs:.1} 秒")
     }
+}
+
+/// 回放时钟：`MM:SS.s`（超过 1 小时显示 `H:MM:SS.s`）。
+fn format_clock(secs: f64) -> String {
+    if !secs.is_finite() || secs < 0.0 {
+        return "00:00.0".into();
+    }
+    let total_tenths = (secs * 10.0).round() as u64;
+    let tenths = total_tenths % 10;
+    let total_secs = total_tenths / 10;
+    let s = total_secs % 60;
+    let m = (total_secs / 60) % 60;
+    let h = total_secs / 3600;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}.{tenths}")
+    } else {
+        format!("{m:02}:{s:02}.{tenths}")
+    }
+}
+
+/// 笔画长度（mm，闭合笔画计入闭合边）。
+fn stroke_length(stroke: &wm_core::Stroke) -> f64 {
+    let mut len = stroke.length();
+    if stroke.closed && stroke.points.len() > 2 {
+        if let Some(last) = stroke.points.last() {
+            len += last.distance(stroke.points[0]);
+        }
+    }
+    len
 }
 
 /// 传输层 I/O 失败（通常意味着串口被拔出或设备掉线）。
@@ -256,12 +342,56 @@ struct WmApp {
     gcode_path: String,
     png_path: String,
 
-    preview: Option<egui::TextureHandle>,
+    // ---- P4：矢量画布与作业模拟 ----
+    /// 矢量画布状态（缩放/平移/拾取/显示开关）。
+    canvas: canvas::CanvasState,
+    /// 当前作业的模拟时间线（随预检刷新重建）。
+    simulation: Option<Simulation>,
+    /// 时间线签名（段数 + 总时长位模式），变化时重置回放。
+    sim_sig: Option<(usize, u64)>,
+    /// 回放进度（秒）。
+    sim_cursor: f64,
+    sim_play: bool,
+    sim_speed: f32,
+    /// 画布是否叠加模拟层（已完成实线 / 当前笔尖 / 未绘制淡灰）。
+    sim_mode: bool,
+
     preview_page: usize,
     page_count: usize,
     last_file_sig: Option<usize>,
     status: String,
     log: Vec<String>,
+
+    // ---- 项目文件（.wmp）与自动保存 ----
+    project_service: ProjectService,
+    project_path: Option<PathBuf>,
+    /// 最近一次保存/打开/新建时的轻量快照（不含文件字节），用于判断 dirty。
+    saved_light: Option<LightSnapshot>,
+    /// 上一帧观察到的轻量快照，用于记录最后一次改动时刻（自动保存静默阈值）。
+    last_light: LightSnapshot,
+    /// 当前 `tabs.file_data` 的指纹缓存：`(长度, SHA-256)`，避免每帧重复哈希大文件。
+    asset_fp: Option<(usize, String)>,
+    /// 按页统计缓存：`(artwork_gen, 每页(笔画数, 总长 mm))`。
+    page_stats: Option<(u64, Vec<(usize, f64)>)>,
+    /// 后台项目文件任务（同一时刻只允许一个，避免并发读写）。
+    project_io_rx: Option<tokio::sync::oneshot::Receiver<ProjectIoOutcome>>,
+    /// 项目 I/O 忙碌时排队的保存请求（路径, 保存成功后的动作）。
+    queued_save: Option<(PathBuf, Option<PendingAction>)>,
+    /// 正在后台检查启动时的自动保存文件。
+    recovery_pending: bool,
+    /// 窗口正在销毁：自动保存任务完成后若已置位则删除自动保存文件。
+    exiting: Arc<AtomicBool>,
+    dirty: bool,
+    last_change: Instant,
+    last_autosave: Instant,
+    recent: Vec<PathBuf>,
+    /// 启动时发现的自动保存，等待用户选择「恢复 / 丢弃」。
+    recovery: Option<Project>,
+    /// 有未保存修改时等待确认的动作（新建/打开/关闭窗口）。
+    confirm_action: Option<PendingAction>,
+    /// 用户已确认关闭窗口，允许本次 close_requested 直接生效。
+    allow_close: bool,
+    last_title: String,
 }
 
 impl WmApp {
@@ -342,6 +472,12 @@ impl WmApp {
             .filter(|p| !p.trim().is_empty())
             .unwrap_or_default();
         let serial_baud = app.workspace.profile.baud;
+        let project_service = ProjectService::new(ProjectService::default_data_dir());
+        let now = Instant::now();
+        let empty_light = LightSnapshot {
+            project: Project::default(),
+            asset: None,
+        };
 
         let mut me = Self {
             app,
@@ -382,14 +518,45 @@ impl WmApp {
             jog_step: 1.0,
             gcode_path: "output.gcode".to_string(),
             png_path: "preview.png".to_string(),
-            preview: None,
+            canvas: canvas::CanvasState::default(),
+            simulation: None,
+            sim_sig: None,
+            sim_cursor: 0.0,
+            sim_play: false,
+            sim_speed: 1.0,
+            sim_mode: false,
             preview_page: 0,
             page_count: 0,
             last_file_sig: None,
             status,
             log: Vec::new(),
+            project_service,
+            project_path: None,
+            saved_light: None,
+            last_light: empty_light,
+            asset_fp: None,
+            page_stats: None,
+            project_io_rx: None,
+            queued_save: None,
+            recovery_pending: false,
+            exiting: Arc::new(AtomicBool::new(false)),
+            dirty: false,
+            last_change: now,
+            last_autosave: now,
+            recent: Vec::new(),
+            recovery: None,
+            confirm_action: None,
+            allow_close: false,
+            last_title: String::new(),
         };
         me.refresh_preview();
+        me.last_file_sig = me.tabs.file_data.as_ref().map(|d| d.len());
+        me.recent = me.project_service.recent();
+        // 启动恢复：在后台读取上次未正常退出留下的自动保存，成功后弹窗让用户选择
+        me.start_recovery_check();
+        let light = me.snapshot_light();
+        me.saved_light = Some(light.clone());
+        me.last_light = light;
         me
     }
 
@@ -400,6 +567,50 @@ impl WmApp {
             } else {
                 font.title.clone()
             });
+        }
+    }
+
+    /// 选中默认字库：优先含「中/文」的字库，否则首个字库；无字库时清空字体名。
+    fn select_default_font(&mut self) {
+        if let Some((i, font)) = self
+            .app
+            .fonts
+            .fonts
+            .iter()
+            .enumerate()
+            .find(|(_, f)| f.has_char('中') && f.has_char('文'))
+            .or_else(|| self.app.fonts.fonts.iter().enumerate().next())
+        {
+            self.selected_font = i;
+            self.app.font_name = Some(if font.title.is_empty() {
+                font.name.clone()
+            } else {
+                font.title.clone()
+            });
+        } else {
+            self.selected_font = 0;
+            self.app.font_name = None;
+        }
+    }
+
+    /// 重新计算当前 `tabs.file_data` 的指纹（文件被替换时显式调用）。
+    fn refresh_asset_fp(&mut self) {
+        self.asset_fp = self
+            .tabs
+            .file_data
+            .as_ref()
+            .map(|data| (data.len(), wm_app::project::sha256_hex(data)));
+    }
+
+    /// 在缓存仍有效（长度一致）时复用指纹，否则重算。
+    fn sync_asset_fp(&mut self) {
+        match &self.tabs.file_data {
+            Some(data) => {
+                if self.asset_fp.as_ref().map(|(len, _)| *len) != Some(data.len()) {
+                    self.asset_fp = Some((data.len(), wm_app::project::sha256_hex(data)));
+                }
+            }
+            None => self.asset_fp = None,
         }
     }
 
@@ -499,6 +710,43 @@ impl WmApp {
         self.validation = validation;
         self.validation_workspace = self.app.workspace.clone();
         self.validation_dirty = false;
+
+        // 同步模拟时间线：优先已导出的 toolpath，其次预检规划缓存
+        let toolpath = self
+            .app
+            .toolpath
+            .clone()
+            .or_else(|| self.validation_plan.clone());
+        self.simulation = toolpath.map(|tp| match self.app.artwork.as_ref() {
+            Some(artwork) => Simulation::build_paged(
+                &tp,
+                artwork,
+                &self.app.workspace.profile,
+                &self.app.workspace.settings,
+            ),
+            None => Simulation::build(
+                &tp,
+                &self.app.workspace.profile,
+                &self.app.workspace.settings,
+            ),
+        });
+        match &self.simulation {
+            Some(sim) => {
+                let sig = (sim.segments.len(), sim.total_secs.to_bits());
+                if self.sim_sig != Some(sig) {
+                    self.sim_sig = Some(sig);
+                    self.sim_cursor = 0.0;
+                    self.sim_play = false;
+                }
+                self.sim_cursor = self.sim_cursor.clamp(0.0, sim.total_secs);
+            }
+            None => {
+                self.sim_sig = None;
+                self.sim_cursor = 0.0;
+                self.sim_play = false;
+                self.sim_mode = false;
+            }
+        }
     }
 
     /// 提交后台预览：UI 线程只组装快照并记下 generation，不阻塞。
@@ -512,7 +760,6 @@ impl WmApp {
                 self.invalidate_outputs();
                 self.artwork = None;
                 self.artwork_gen = 0;
-                self.preview = None;
                 self.page_count = 0;
                 self.preview_pending = false;
                 self.status = msg.to_string();
@@ -523,28 +770,181 @@ impl WmApp {
         self.preview_pending = true;
         self.app.state = SessionState::Processing;
         self.status = "处理中…".into();
-        self.preview_gen = self.worker.submit_preview(job, PREVIEW_W, PREVIEW_H);
+        self.last_file_sig = self.tabs.file_data.as_ref().map(|d| d.len());
+        self.preview_gen = self.worker.submit_preview(job);
     }
 
-    /// 翻页：请求后台渲染指定页。
-    fn request_page(&mut self, page: usize) {
-        if self.preview_pending || self.artwork_gen != self.preview_gen {
-            return;
-        }
-        let Some(art) = self.artwork.clone() else {
+    /// 播放 / 暂停模拟回放（空格或按钮）。
+    fn toggle_sim_play(&mut self) {
+        let Some(total) = self.simulation.as_ref().map(|s| s.total_secs) else {
             return;
         };
-        if art.pages.is_empty() {
+        if self.sim_play {
+            self.sim_play = false;
             return;
         }
-        self.preview_page = page.min(art.pages.len() - 1);
-        self.worker.submit_page(
-            self.artwork_gen,
-            art,
-            self.preview_page,
-            PREVIEW_W,
-            PREVIEW_H,
-        );
+        if total <= 0.0 {
+            self.sim_cursor = 0.0;
+            return;
+        }
+        if self.sim_cursor >= total {
+            self.sim_cursor = 0.0;
+        }
+        self.sim_mode = true;
+        self.sim_play = true;
+    }
+
+    /// 每帧推进模拟回放光标（按速度倍率）。
+    fn tick_simulation(&mut self, ctx: &egui::Context) {
+        let Some(total) = self.simulation.as_ref().map(|s| s.total_secs) else {
+            return;
+        };
+        if self.sim_play {
+            if total <= 0.0 {
+                self.sim_play = false;
+            } else {
+                let dt = f64::from(ctx.input(|i| i.stable_dt).clamp(0.0, 0.1));
+                self.sim_cursor += dt * f64::from(self.sim_speed);
+                if self.sim_cursor >= total {
+                    self.sim_cursor = total;
+                    self.sim_play = false;
+                }
+                ctx.request_repaint();
+            }
+        }
+        self.sim_cursor = self.sim_cursor.clamp(0.0, total.max(0.0));
+    }
+
+    /// 当前选中/悬停笔画的状态栏摘要：序号、点数、长度。
+    fn stroke_info(&self) -> Option<String> {
+        let art = self.artwork.as_ref()?;
+        let page = art.pages.get(self.preview_page)?;
+        let selected = self.canvas.selected_stroke;
+        let idx = selected.or(self.canvas.hover_stroke)?;
+        let stroke = page.strokes.get(idx)?;
+        let tag = if selected == Some(idx) {
+            "已选"
+        } else {
+            "悬停"
+        };
+        Some(format!(
+            "{tag} 第 {} 笔画：{} 点 · {:.1} mm",
+            idx + 1,
+            stroke.points.len(),
+            stroke_length(stroke)
+        ))
+    }
+
+    /// 按当前作品缓存每页笔画数与总长度，避免每帧重扫全部点。
+    fn ensure_page_stats(&mut self) {
+        let Some(art) = self.artwork.as_ref() else {
+            self.page_stats = None;
+            return;
+        };
+        if self
+            .page_stats
+            .as_ref()
+            .is_some_and(|(gen, _)| *gen == self.artwork_gen)
+        {
+            return;
+        }
+        let stats: Vec<(usize, f64)> = art
+            .pages
+            .iter()
+            .map(|page| {
+                let mm: f64 = page.strokes.iter().map(stroke_length).sum();
+                (page.strokes.len(), mm)
+            })
+            .collect();
+        self.page_stats = Some((self.artwork_gen, stats));
+    }
+
+    /// 中央面板的模拟回放与信息卡片。
+    fn sim_card(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::group(ui.style())
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("作业模拟").strong());
+                    let has_sim = self.simulation.is_some();
+                    let playing = self.sim_play;
+                    if ui
+                        .add_enabled(
+                            has_sim,
+                            egui::Button::new(if playing { "⏸ 暂停" } else { "▶ 播放" }),
+                        )
+                        .clicked()
+                    {
+                        self.toggle_sim_play();
+                    }
+                    if ui
+                        .add_enabled(has_sim, egui::Button::new("⏮ 重置"))
+                        .clicked()
+                    {
+                        self.sim_cursor = 0.0;
+                        self.sim_play = false;
+                    }
+                    ui.separator();
+                    ui.label(egui::RichText::new("速度").small().weak());
+                    for (speed, label) in
+                        [(1.0_f32, "1×"), (4.0, "4×"), (16.0, "16×"), (64.0, "最大")]
+                    {
+                        ui.selectable_value(&mut self.sim_speed, speed, label);
+                    }
+                    ui.separator();
+                    ui.checkbox(&mut self.sim_mode, "模拟叠层")
+                        .on_hover_text("在画布上叠加：已完成实线、当前笔尖、未绘制淡灰");
+                });
+                let sim_info = self.simulation.as_ref().map(|s| (s.total_secs, s.stats));
+                if let Some((total_secs, stats)) = sim_info {
+                    let total = total_secs.max(0.000_001);
+                    ui.horizontal(|ui| {
+                        let mut cursor = self.sim_cursor;
+                        let resp =
+                            ui.add(egui::Slider::new(&mut cursor, 0.0..=total).show_value(false));
+                        if resp.changed() {
+                            self.sim_cursor = cursor;
+                            self.sim_play = false;
+                        }
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} / {}",
+                                format_clock(self.sim_cursor),
+                                format_clock(total_secs)
+                            ))
+                            .monospace()
+                            .small(),
+                        );
+                    });
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} 笔画 · 绘制 {:.1} mm · 空移 {:.1} mm · 预计 {}",
+                            stats.strokes,
+                            stats.draw_mm,
+                            stats.travel_mm,
+                            format_duration(stats.estimated_secs)
+                        ))
+                        .small(),
+                    );
+                    self.ensure_page_stats();
+                    if let Some((_, stats)) = &self.page_stats {
+                        let parts: Vec<String> = stats
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, (strokes, mm))| {
+                                format!("第 {} 页：{} 笔画 / {:.1} mm", idx + 1, strokes, mm)
+                            })
+                            .collect();
+                        ui.label(egui::RichText::new(parts.join("　·　")).small().weak());
+                    }
+                } else {
+                    ui.label(
+                        egui::RichText::new("暂无作业：生成预览后显示回放时间线与按页统计")
+                            .small()
+                            .weak(),
+                    );
+                }
+            });
     }
 
     /// 提交后台导出 G-code（并写入输出路径）。
@@ -590,7 +990,7 @@ impl WmApp {
     }
 
     fn handle_drops(&mut self, ctx: &egui::Context) {
-        if !TabState::tab_needs_file(self.tab) {
+        if !self.tab.needs_file() {
             return;
         }
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
@@ -598,11 +998,688 @@ impl WmApp {
         if let Some(bytes) = &file.bytes {
             self.tabs.file_data = Some(bytes.to_vec());
             self.tabs.file_name = Some(file.name.clone());
+            self.refresh_asset_fp();
             self.refresh_preview();
         } else if let Some(path) = &file.path {
             if self.tabs.load_file(&path.to_string_lossy()).is_ok() {
+                self.refresh_asset_fp();
                 self.refresh_preview();
             }
+        }
+    }
+
+    // -----------------------------------------------------------------------------
+    // 项目文件（.wmp）：新建 / 打开 / 保存 / 最近打开 / 自动保存 / 恢复 / 关闭确认
+    // -----------------------------------------------------------------------------
+
+    fn display_title(&self) -> String {
+        let name = self
+            .project_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("未命名");
+        format!(
+            "{name}{} — writing-machine",
+            if self.dirty { "*" } else { "" }
+        )
+    }
+
+    /// 当前状态组装为项目（含内存中的文件字节，保存时由 `ProjectService` 剥离到 assets/）。
+    fn build_project(&self) -> Project {
+        let mut source_paths = BTreeMap::new();
+        if !self.tabs.file_path.is_empty() {
+            source_paths.insert("file".to_string(), self.tabs.file_path.clone());
+        }
+        let selected_font = self
+            .app
+            .fonts
+            .fonts
+            .get(self.selected_font)
+            .map(|f| {
+                if f.title.is_empty() {
+                    f.name.clone()
+                } else {
+                    f.title.clone()
+                }
+            })
+            .or_else(|| self.app.font_name.clone());
+        Project {
+            version: PROJECT_VERSION,
+            tab: self.tab,
+            tabs: self.tabs.clone(),
+            selected_font,
+            font_fallback: self.font_fallback,
+            firmware: self.firmware,
+            workspace: self.app.workspace.clone(),
+            source_paths,
+            assets: Vec::new(),
+        }
+    }
+
+    /// 用于 dirty 比较的轻量快照：暂时取出 `tabs.file_data`，避免每帧克隆整块资产字节，
+    /// 并附带资产指纹（长度 + SHA-256）保证同名同长度内容替换也能触发 dirty。
+    fn snapshot_light(&mut self) -> LightSnapshot {
+        self.sync_asset_fp();
+        let data = self.tabs.file_data.take();
+        let mut project = self.build_project();
+        self.tabs.file_data = data;
+        project.tabs.file_data = None;
+        project.assets.clear();
+        LightSnapshot {
+            project,
+            asset: self.asset_fp.clone(),
+        }
+    }
+
+    /// 把项目内容应用到界面状态并刷新预览；不改变项目路径与保存基准。
+    fn apply_project(&mut self, project: Project) {
+        self.tab = project.tab;
+        self.tabs = project.tabs;
+        self.font_fallback = project.font_fallback;
+        self.firmware = project.firmware;
+        self.app.workspace = project.workspace;
+        let mut font_applied = false;
+        if let Some(name) = &project.selected_font {
+            if let Some((i, _)) = self
+                .app
+                .fonts
+                .fonts
+                .iter()
+                .enumerate()
+                .find(|(_, f)| f.title == *name || f.name == *name)
+            {
+                self.selected_font = i;
+                self.app.font_name = Some(name.clone());
+                font_applied = true;
+            }
+        }
+        if !font_applied {
+            // 找不到项目记录的字库（换机器/缺字库）时回退默认，避免沿用上一个项目的字体
+            self.select_default_font();
+        }
+        self.serial_port = self
+            .app
+            .workspace
+            .profile
+            .port
+            .clone()
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_default();
+        self.serial_baud = self.app.workspace.profile.baud;
+        self.validation_dirty = true;
+        self.validation_plan = None;
+        self.validation_plan_key = None;
+        self.simulation = None;
+        self.page_stats = None;
+        self.preview_page = 0;
+        self.refresh_asset_fp();
+        self.last_file_sig = self.tabs.file_data.as_ref().map(|d| d.len());
+        self.refresh_preview();
+    }
+
+    fn request_new(&mut self) {
+        if self.dirty {
+            self.confirm_action = Some(PendingAction::New);
+        } else {
+            self.perform_new();
+        }
+    }
+
+    fn request_open_dialog(&mut self) {
+        if self.dirty {
+            self.confirm_action = Some(PendingAction::OpenDialog);
+        } else {
+            self.open_project_dialog();
+        }
+    }
+
+    fn request_open_recent(&mut self, path: PathBuf) {
+        if self.dirty {
+            self.confirm_action = Some(PendingAction::Open(path));
+        } else {
+            self.open_project(&path);
+        }
+    }
+
+    /// 按用户选择执行被未保存修改确认框挂起的动作。
+    fn perform_action(&mut self, ctx: &egui::Context, action: PendingAction) {
+        match action {
+            PendingAction::New => self.perform_new(),
+            PendingAction::Open(path) => self.open_project(&path),
+            PendingAction::OpenDialog => self.open_project_dialog(),
+            PendingAction::Close => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn perform_new(&mut self) {
+        self.tab = Tab::Note;
+        self.tabs = TabState::default();
+        self.font_fallback = false;
+        self.select_default_font();
+        self.project_path = None;
+        self.asset_fp = None;
+        self.page_stats = None;
+        self.last_file_sig = None;
+        self.preview_page = 0;
+        self.refresh_preview();
+        self.project_service.clear_autosave();
+        let light = self.snapshot_light();
+        self.saved_light = Some(light.clone());
+        self.last_light = light;
+        self.dirty = false;
+        self.status = "已新建项目".into();
+        self.push_log("[项目] 已新建项目".into());
+    }
+
+    fn open_project_dialog(&mut self) {
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("写字机项目 (*.wmp)", &[PROJECT_EXTENSION])
+            .set_title("打开项目");
+        if let Some(dir) = self.project_path.as_ref().and_then(|p| p.parent()) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.pick_file() {
+            self.open_project(&path);
+        }
+    }
+
+    /// 设备已连接或正在执行设备任务：此时替换工作区会导致会话与档案错配。
+    fn device_locked_for_project(&mut self, action: &str) -> bool {
+        if self.connected || self.device_busy() {
+            self.status = format!("请先断开设备并等待当前设备任务结束，再{action}");
+            self.push_log(format!("[项目] {action}被拒绝：设备已连接或正在执行任务"));
+            return true;
+        }
+        false
+    }
+
+    /// 在后台读取并校验项目文件，完成后由 [`Self::poll_project_io`] 应用。
+    fn open_project(&mut self, path: &Path) {
+        if self.device_locked_for_project("打开项目") {
+            return;
+        }
+        if self.project_io_rx.is_some() {
+            self.status = "正在处理项目文件，请稍候…".into();
+            return;
+        }
+        let path_buf = path.to_path_buf();
+        let service = self.project_service.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.project_io_rx = Some(rx);
+        self.status = format!("正在打开 {}…", path.display());
+        self.rt.spawn_blocking(move || {
+            let result = ProjectService::load(&path_buf);
+            if result.is_ok() {
+                let _ = service.add_recent(&path_buf);
+                service.clear_autosave();
+            }
+            let recent = service.recent();
+            let _ = tx.send(ProjectIoOutcome::Opened {
+                path: path_buf,
+                result,
+                recent,
+            });
+        });
+    }
+
+    /// 「保存」/「另存为…」入口：在后台压缩并写入项目文件。
+    ///
+    /// 返回是否已提交（或排队）保存任务；用户取消对话框或任务繁忙返回 `false`。
+    fn request_save(&mut self, save_as: bool, after: Option<PendingAction>) -> bool {
+        if !save_as {
+            if let Some(path) = self.project_path.clone() {
+                return self.start_save_to(&path, after);
+            }
+        }
+        let file_name = self
+            .project_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("未命名.{PROJECT_EXTENSION}"));
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("写字机项目 (*.wmp)", &[PROJECT_EXTENSION])
+            .set_title(if save_as {
+                "项目另存为"
+            } else {
+                "保存项目"
+            })
+            .set_file_name(&file_name);
+        if let Some(dir) = self.project_path.as_ref().and_then(|p| p.parent()) {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.save_file() else {
+            self.status = if save_as {
+                "已取消另存为".into()
+            } else {
+                "已取消保存".into()
+            };
+            return false;
+        };
+        let path = if path.extension().is_none() {
+            path.with_extension(PROJECT_EXTENSION)
+        } else {
+            path
+        };
+        self.start_save_to(&path, after)
+    }
+
+    /// 提交后台保存；若已有项目 I/O 在途则排队（新请求覆盖旧排队项）。
+    fn start_save_to(&mut self, path: &Path, after: Option<PendingAction>) -> bool {
+        if self.project_io_rx.is_some() {
+            self.queued_save = Some((path.to_path_buf(), after));
+            self.status = "正在处理其他项目文件，稍后保存…".into();
+            return true;
+        }
+        self.spawn_save(path, after);
+        true
+    }
+
+    fn spawn_save(&mut self, path: &Path, after: Option<PendingAction>) {
+        let project = self.build_project();
+        let snapshot = self.snapshot_light();
+        let path_buf = path.to_path_buf();
+        let service = self.project_service.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.project_io_rx = Some(rx);
+        self.status = format!("正在保存 {}…", path.display());
+        self.rt.spawn_blocking(move || {
+            let result = ProjectService::save(&project, &path_buf);
+            let recent = if result.is_ok() {
+                let _ = service.add_recent(&path_buf);
+                service.clear_autosave();
+                Some(service.recent())
+            } else {
+                None
+            };
+            let _ = tx.send(ProjectIoOutcome::Saved {
+                path: path_buf,
+                result,
+                snapshot,
+                after,
+                recent,
+            });
+        });
+    }
+
+    /// 启动时在后台检查自动保存文件（避免阻塞首帧）。
+    fn start_recovery_check(&mut self) {
+        let service = self.project_service.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.project_io_rx = Some(rx);
+        self.recovery_pending = true;
+        self.rt.spawn_blocking(move || {
+            let result = service.load_autosave();
+            let _ = tx.send(ProjectIoOutcome::RecoveryChecked { result });
+        });
+    }
+
+    fn drain_queued_save(&mut self) {
+        if self.project_io_rx.is_some() {
+            return;
+        }
+        if let Some((path, after)) = self.queued_save.take() {
+            self.spawn_save(&path, after);
+        }
+    }
+
+    /// 取回后台项目文件任务结果（打开 / 保存 / 自动保存 / 启动检查）。
+    fn poll_project_io(&mut self, ctx: &egui::Context) {
+        let polled = match self.project_io_rx.as_mut() {
+            None => return,
+            Some(rx) => match rx.try_recv() {
+                Ok(outcome) => Ok(Some(outcome)),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => Ok(None),
+                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => Err(()),
+            },
+        };
+        match polled {
+            Ok(None) => {}
+            Ok(Some(outcome)) => {
+                self.project_io_rx = None;
+                self.handle_project_io(ctx, outcome);
+                self.drain_queued_save();
+            }
+            Err(()) => {
+                self.project_io_rx = None;
+                self.recovery_pending = false;
+                self.status = "项目文件任务异常结束".into();
+                self.drain_queued_save();
+            }
+        }
+    }
+
+    fn handle_project_io(&mut self, ctx: &egui::Context, outcome: ProjectIoOutcome) {
+        match outcome {
+            ProjectIoOutcome::Opened {
+                path,
+                result,
+                recent,
+            } => {
+                self.recent = recent;
+                match result {
+                    Ok(project) => {
+                        if self.connected || self.device_busy() {
+                            // 读取期间用户连接了设备：拒绝替换工作区，保持会话与档案一致
+                            self.status = "设备已连接，未应用刚打开的项目；请断开后重试".into();
+                            self.push_log("[项目] 打开完成，但设备已连接，未应用".into());
+                        } else {
+                            self.apply_project(project);
+                            self.project_path = Some(path.clone());
+                            let light = self.snapshot_light();
+                            self.saved_light = Some(light.clone());
+                            self.last_light = light;
+                            self.dirty = false;
+                            self.status = format!("已打开 {}", path.display());
+                            self.push_log(format!("[项目] 已打开 {}", path.display()));
+                        }
+                    }
+                    Err(e) => {
+                        self.status = format!("打开项目失败：{e}");
+                        self.push_log(format!("[项目] 打开失败：{e}"));
+                    }
+                }
+            }
+            ProjectIoOutcome::Saved {
+                path,
+                result,
+                snapshot,
+                after,
+                recent,
+            } => {
+                if let Some(recent) = recent {
+                    self.recent = recent;
+                }
+                match result {
+                    Ok(()) => {
+                        self.project_path = Some(path.clone());
+                        self.saved_light = Some(snapshot);
+                        self.status = format!("已保存 {}", path.display());
+                        self.push_log(format!("[项目] 已保存 {}", path.display()));
+                        if let Some(action) = after {
+                            self.perform_action(ctx, action);
+                        }
+                    }
+                    Err(e) => {
+                        self.status = format!("保存项目失败：{e}");
+                        self.push_log(format!("[项目] 保存失败：{e}"));
+                        if let Some(action) = after {
+                            // 保存失败：重新弹出未保存修改确认框（如关闭前保存）
+                            self.confirm_action = Some(action);
+                        }
+                    }
+                }
+            }
+            ProjectIoOutcome::Autosaved { result } => {
+                if let Err(e) = result {
+                    self.push_log(format!("[项目] 自动保存失败：{e}"));
+                }
+            }
+            ProjectIoOutcome::RecoveryChecked { result } => {
+                self.recovery_pending = false;
+                match result {
+                    Ok(Some(project)) => {
+                        self.recovery = Some(project);
+                        self.push_log(
+                            "[项目] 发现上次未保存的自动保存，等待用户选择恢复或丢弃".into(),
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        self.project_service.clear_autosave();
+                        self.push_log(format!("[项目] 自动保存文件无法读取，已忽略：{e}"));
+                    }
+                }
+            }
+        }
+    }
+
+    /// 启动自动保存、更新 dirty 状态与窗口标题（每帧在界面绘制后调用）。
+    fn tick_project(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        let light = self.snapshot_light();
+        if light != self.last_light {
+            self.last_light = light.clone();
+            self.last_change = now;
+        }
+        let dirty = match &self.saved_light {
+            Some(base) => base != &light,
+            None => true,
+        };
+        self.dirty = dirty;
+
+        // 自动保存：距上次写入 ≥60 秒，或有修改且距最后一次改动 ≥5 秒（静默保存一次）
+        // 压缩与写盘放到后台任务，避免在界面帧内阻塞。
+        let periodic = now.duration_since(self.last_autosave) >= AUTOSAVE_PERIOD;
+        let quiet = dirty
+            && self.last_autosave < self.last_change
+            && now.duration_since(self.last_change) >= AUTOSAVE_QUIET;
+        if dirty
+            && !self.recovery_pending
+            && self.recovery.is_none()
+            && self.project_io_rx.is_none()
+            && (quiet || periodic)
+        {
+            self.last_autosave = now;
+            let project = self.build_project();
+            let service = self.project_service.clone();
+            let exiting = self.exiting.clone();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            self.project_io_rx = Some(rx);
+            self.rt.spawn_blocking(move || {
+                let result = service.save_autosave(&project);
+                // 保存期间窗口已退出：删除刚写出的自动保存，避免留下陈旧恢复文件
+                if result.is_ok() && exiting.load(Ordering::SeqCst) {
+                    service.clear_autosave();
+                }
+                let _ = tx.send(ProjectIoOutcome::Autosaved { result });
+            });
+        }
+        if dirty {
+            // 保持定时刷新，使静默 5 秒/周期 60 秒的自动保存在无输入时也能触发
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+
+        let title = self.display_title();
+        if title != self.last_title {
+            self.last_title = title.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
+    }
+
+    /// 键盘快捷键（Ctrl+N/O/S、Ctrl+Shift+S）。
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.recovery.is_some() || self.confirm_action.is_some() {
+            return;
+        }
+        let cmd = egui::Modifiers::COMMAND;
+        let cmd_shift = egui::Modifiers {
+            shift: true,
+            ..egui::Modifiers::COMMAND
+        };
+        let (save_as, save, open, new) = ctx.input_mut(|i| {
+            let save_as = i.consume_key(cmd_shift, egui::Key::S);
+            let save = !save_as && i.consume_key(cmd, egui::Key::S);
+            let open = i.consume_key(cmd, egui::Key::O);
+            let new = i.consume_key(cmd, egui::Key::N);
+            (save_as, save, open, new)
+        });
+        if new {
+            self.request_new();
+        }
+        if open {
+            self.request_open_dialog();
+        }
+        if save_as {
+            self.request_save(true, None);
+        }
+        if save {
+            self.request_save(false, None);
+        }
+    }
+
+    /// 拦截窗口关闭：有未保存修改时取消关闭并弹出「保存 / 不保存 / 取消」。
+    fn handle_close_request(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.viewport().close_requested()) || self.allow_close {
+            return;
+        }
+        if self.dirty {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.confirm_action.is_none() && self.recovery.is_none() {
+                self.confirm_action = Some(PendingAction::Close);
+            }
+        }
+    }
+
+    /// 项目相关的状态：工具栏按钮（新建/打开/保存/另存为/最近打开）。
+    fn project_toolbar_ui(&mut self, ui: &mut egui::Ui) {
+        if ui.button("新建").clicked() {
+            self.request_new();
+        }
+        if ui.button("打开…").clicked() {
+            self.request_open_dialog();
+        }
+        if ui.button("保存").clicked() {
+            self.request_save(false, None);
+        }
+        if ui.button("另存为…").clicked() {
+            self.request_save(true, None);
+        }
+        let recent = self.recent.clone();
+        let mut chosen: Option<PathBuf> = None;
+        egui::ComboBox::from_id_salt("recent_projects")
+            .selected_text("最近打开")
+            .width(88.0)
+            .show_ui(ui, |ui| {
+                if recent.is_empty() {
+                    ui.label(egui::RichText::new("（暂无最近项目）").weak());
+                }
+                for path in &recent {
+                    let label = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| path.display().to_string());
+                    let item = ui
+                        .selectable_label(false, &label)
+                        .on_hover_text(path.display().to_string());
+                    if item.clicked() {
+                        chosen = Some(path.clone());
+                    }
+                }
+            });
+        if let Some(path) = chosen {
+            self.request_open_recent(path);
+        }
+    }
+
+    /// 恢复自动保存的弹窗（启动时发现 autosave.wmp）。
+    fn recovery_modal(&mut self, ctx: &egui::Context) {
+        if self.recovery.is_none() {
+            return;
+        }
+        let mut restore = false;
+        let mut discard = false;
+        egui::Window::new("恢复未保存的工作")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.label("检测到上次退出前未保存的工作（自动保存）。是否恢复？");
+                if let Some(p) = &self.recovery {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "当前标签页：{} · 文字：{}",
+                            p.tab.label(),
+                            p.tabs.text.chars().take(16).collect::<String>()
+                        ))
+                        .small()
+                        .weak(),
+                    );
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("恢复").clicked() {
+                        restore = true;
+                    }
+                    if ui.button("丢弃").clicked() {
+                        discard = true;
+                    }
+                });
+            });
+        if restore && !self.device_locked_for_project("恢复自动保存") {
+            if let Some(project) = self.recovery.take() {
+                self.project_service.clear_autosave();
+                self.apply_project(project);
+                self.project_path = None;
+                // 恢复的内容尚无对应项目文件：强制标记为未保存，提示用户保存
+                self.saved_light = None;
+                self.dirty = true;
+                self.status = "已恢复自动保存的工作（尚未保存到项目文件）".into();
+                self.push_log("[项目] 已恢复自动保存".into());
+            }
+        }
+        if discard {
+            self.recovery = None;
+            self.project_service.clear_autosave();
+            self.status = "已丢弃自动保存".into();
+            self.push_log("[项目] 已丢弃自动保存".into());
+        }
+    }
+
+    /// 未保存修改确认框：保存 / 不保存 / 取消。
+    fn confirm_action_modal(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.confirm_action.clone() else {
+            return;
+        };
+        let mut choice: u8 = 0; // 0 未选 / 1 保存 / 2 不保存 / 3 取消
+        egui::Window::new("未保存的修改")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "当前项目有未保存的修改，是否保存后再{}？",
+                    action.description()
+                ));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("保存").clicked() {
+                        choice = 1;
+                    }
+                    if ui.button("不保存").clicked() {
+                        choice = 2;
+                    }
+                    if ui.button("取消").clicked() {
+                        choice = 3;
+                    }
+                });
+            });
+        match choice {
+            1 => {
+                let action = self.confirm_action.clone();
+                if let Some(action) = action {
+                    if self.request_save(false, Some(action)) {
+                        self.confirm_action = None;
+                    }
+                }
+            }
+            2 => {
+                if let Some(action) = self.confirm_action.take() {
+                    self.perform_action(ctx, action);
+                }
+            }
+            3 => {
+                self.confirm_action = None;
+            }
+            _ => {}
         }
     }
 
@@ -896,8 +1973,8 @@ impl WmApp {
         }
     }
 
-    /// 取回后台排版 / 渲染 / 导出结果（每帧调用）。
-    fn poll_worker(&mut self, ctx: &egui::Context) {
+    /// 取回后台排版 / 导出结果（每帧调用；矢量画布不再需要位图页渲染）。
+    fn poll_worker(&mut self) {
         let outcomes = self.worker.poll();
         if outcomes.is_empty() {
             return;
@@ -923,38 +2000,17 @@ impl WmApp {
                             self.app.apply_artwork((*arc).clone());
                             self.artwork = Some(arc);
                             self.artwork_gen = generation;
+                            self.page_stats = None;
                         }
                         Err(e) => {
                             self.artwork = None;
                             self.artwork_gen = 0;
-                            self.preview = None;
                             self.page_count = 0;
+                            self.page_stats = None;
                             self.app.state = SessionState::Failed;
                             self.app.last_error = Some(e.clone());
                             self.status = format!("处理失败：{e}");
                         }
-                    }
-                }
-                WorkerOutcome::Page {
-                    generation,
-                    page,
-                    width,
-                    height,
-                    rgba,
-                } => {
-                    if generation != self.artwork_gen
-                        || generation != self.preview_gen
-                        || page != self.preview_page
-                    {
-                        continue;
-                    }
-                    if rgba.len() == (width as usize) * (height as usize) * 4 {
-                        let image = egui::ColorImage::from_rgba_unmultiplied(
-                            [width as usize, height as usize],
-                            &rgba,
-                        );
-                        self.preview =
-                            Some(ctx.load_texture("preview", image, egui::TextureOptions::LINEAR));
                     }
                 }
                 WorkerOutcome::Gcode {
@@ -1027,7 +2083,19 @@ impl WmApp {
                     MachineEvent::Resend(n) => self.push_log(format!("[重发] {n}")),
                     MachineEvent::Info(s) => self.push_log(format!("[信息] {s}")),
                     MachineEvent::Progress { sent, total } => {
-                        self.status = format!("下发中：{sent}/{total}")
+                        self.status = format!("下发中：{sent}/{total}");
+                        // 设备进度映射到模拟时间线（可选联动）：按已发/总数比例推进光标
+                        if sent <= total {
+                            if let Some(sim) = &self.simulation {
+                                if total > 0 && sim.total_secs > 0.0 {
+                                    let frac = (sent as f64 / total as f64).clamp(0.0, 1.0);
+                                    self.sim_cursor =
+                                        (sim.total_secs * frac).clamp(0.0, sim.total_secs);
+                                    self.sim_mode = true;
+                                    self.sim_play = false;
+                                }
+                            }
+                        }
                     }
                     MachineEvent::JobFinished(outcome) => {
                         self.status = format!("作业结束：{}", outcome_label(outcome));
@@ -1076,23 +2144,28 @@ impl eframe::App for WmApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump_events();
         self.poll_device();
-        self.poll_worker(ctx);
+        self.poll_worker();
         self.poll_serial_ports();
+        self.poll_project_io(ctx);
+        self.handle_close_request(ctx);
+        self.handle_shortcuts(ctx);
         if self.validation_dirty || self.validation_workspace != self.app.workspace {
             self.refresh_validation();
         }
+        self.tick_simulation(ctx);
         // 后台任务进行中保持刷新，及时呈现进度与完成状态
         if self.preview_pending
             || self.device_busy()
             || self.worker.has_in_flight()
             || self.serial_ports_rx.is_some()
+            || self.project_io_rx.is_some()
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         self.handle_drops(ctx);
 
         // 加载新文件后自动刷新预览
-        if TabState::tab_needs_file(self.tab) {
+        if self.tab.needs_file() {
             let sig = self.tabs.file_data.as_ref().map(|d| d.len());
             if sig.is_some() && sig != self.last_file_sig {
                 self.last_file_sig = sig;
@@ -1111,6 +2184,25 @@ impl eframe::App for WmApp {
                         .color(ACCENT),
                 );
                 ui.label(egui::RichText::new("奎享书写 · Rust 重写").small().weak());
+                ui.separator();
+                // 项目文件：名称（未保存带 *）+ 新建/打开/保存/另存为/最近打开
+                let project_label = format!(
+                    "{}{}",
+                    self.project_path
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("未命名"),
+                    if self.dirty { " *" } else { "" }
+                );
+                ui.label(
+                    egui::RichText::new(project_label)
+                        .strong()
+                        .color(if self.dirty { WARN } else { TEXT }),
+                )
+                .on_hover_text("项目名称（* 表示有未保存的修改）；Ctrl+S 保存");
+                self.project_toolbar_ui(ui);
+                ui.separator();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("导出 PNG").clicked() {
                         self.export_png();
@@ -1172,6 +2264,9 @@ impl eframe::App for WmApp {
                             .small()
                             .weak(),
                     );
+                    if let Some(info) = self.stroke_info() {
+                        ui.label(egui::RichText::new(info).small().color(ACCENT));
+                    }
                 });
             });
             ui.add_space(3.0);
@@ -1486,7 +2581,12 @@ impl eframe::App for WmApp {
                     self.select_font_from_combo(ui);
                     ui.checkbox(&mut self.font_fallback, "字库回退（逐字找可用字库）");
                     ui.separator();
-                    tabs::params_ui(self.tab, &mut self.tabs, ui);
+                    let file_loaded = tabs::params_ui(self.tab, &mut self.tabs, ui);
+                    if file_loaded {
+                        // 同名同内容长度也可能被替换：强制重算指纹并刷新预览
+                        self.refresh_asset_fp();
+                        self.refresh_preview();
+                    }
                     ui.separator();
                     egui::CollapsingHeader::new("页面设置")
                         .default_open(false)
@@ -1553,11 +2653,11 @@ impl eframe::App for WmApp {
                 });
             });
 
-        // 中央：预览
+        // 中央：矢量画布 + 模拟回放 + 预检卡片
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("预览").strong().size(15.0));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("画布").strong().size(15.0));
                 if self.preview_pending {
                     ui.spinner();
                     ui.label(egui::RichText::new("处理中…").small().weak());
@@ -1567,7 +2667,9 @@ impl eframe::App for WmApp {
                         .add_enabled(self.preview_page > 0, egui::Button::new("◀ 上一页"))
                         .clicked()
                     {
-                        self.request_page(self.preview_page - 1);
+                        self.preview_page -= 1;
+                        self.canvas.selected_stroke = None;
+                        self.canvas.hover_stroke = None;
                     }
                     ui.label(format!(
                         "第 {} / {} 页",
@@ -1581,9 +2683,29 @@ impl eframe::App for WmApp {
                         )
                         .clicked()
                     {
-                        self.request_page(self.preview_page + 1);
+                        self.preview_page += 1;
+                        self.canvas.selected_stroke = None;
+                        self.canvas.hover_stroke = None;
                     }
                 }
+                ui.separator();
+                if ui.button("适应页面").clicked() {
+                    self.canvas.request_fit();
+                }
+                if ui
+                    .button("1:1")
+                    .on_hover_text("按 96 dpi 实际尺寸显示（1 mm ≈ 3.78 px）")
+                    .clicked()
+                {
+                    self.canvas.request_one_to_one();
+                }
+                ui.checkbox(&mut self.canvas.show_grid, "网格");
+                ui.checkbox(&mut self.canvas.show_travel, "空移")
+                    .on_hover_text("以淡虚线显示抬笔空移路径");
+                ui.checkbox(&mut self.canvas.show_arrows, "方向")
+                    .on_hover_text("每笔起点画小箭头表示行走方向");
+                ui.checkbox(&mut self.canvas.show_limits, "工作区")
+                    .on_hover_text("显示机器工作区域；越界笔画标红");
                 if let Some(art) = &self.artwork {
                     ui.label(
                         egui::RichText::new(format!("{} 笔画", art.stroke_count()))
@@ -1593,21 +2715,38 @@ impl eframe::App for WmApp {
                 }
             });
             ui.add_space(4.0);
+            let canvas_h = (ui.available_height() - 178.0).max(180.0);
+            let mut toggle_play = false;
             egui::Frame::canvas(ui.style())
                 .fill(CANVAS)
                 .corner_radius(8u8)
-                .inner_margin(10.0)
+                .inner_margin(4.0)
                 .show(ui, |ui| {
-                    egui::ScrollArea::both()
-                        .id_salt("preview_scroll")
-                        .show(ui, |ui| {
-                            if let Some(texture) = &self.preview {
-                                ui.centered_and_justified(|ui| {
-                                    ui.add(egui::Image::new(egui::load::SizedTexture::new(
-                                        texture.id(),
-                                        egui::vec2(PREVIEW_W as f32, PREVIEW_H as f32),
-                                    )));
-                                });
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), (canvas_h - 8.0).max(140.0)),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            if let Some(art) = self.artwork.clone() {
+                                let page_index =
+                                    self.preview_page.min(art.pages.len().saturating_sub(1));
+                                let margins = [
+                                    self.tabs.margin_left,
+                                    self.tabs.margin_right,
+                                    self.tabs.margin_top,
+                                    self.tabs.margin_bottom,
+                                ];
+                                let params = canvas::CanvasParams {
+                                    artwork: &art,
+                                    artwork_gen: self.artwork_gen,
+                                    page_index,
+                                    margins,
+                                    profile: &self.app.workspace.profile,
+                                    simulation: self.simulation.as_ref(),
+                                    sim_cursor: self.sim_cursor,
+                                    sim_mode: self.sim_mode,
+                                };
+                                let out = self.canvas.show(ui, &params);
+                                toggle_play = out.toggle_play;
                             } else {
                                 ui.centered_and_justified(|ui| {
                                     ui.label(
@@ -1618,8 +2757,14 @@ impl eframe::App for WmApp {
                                     );
                                 });
                             }
-                        });
+                        },
+                    );
                 });
+            if toggle_play {
+                self.toggle_sim_play();
+            }
+            ui.add_space(6.0);
+            self.sim_card(ui);
             ui.add_space(6.0);
             self.preflight_card(ui);
         });
@@ -1658,6 +2803,22 @@ impl eframe::App for WmApp {
             if cancel {
                 self.confirm_send = false;
             }
+        }
+
+        // 项目状态：dirty 判定、自动保存、标题栏、启动恢复与关闭前确认弹窗
+        self.tick_project(ctx);
+        self.recovery_modal(ctx);
+        self.confirm_action_modal(ctx);
+    }
+}
+
+impl Drop for WmApp {
+    fn drop(&mut self) {
+        // 正常退出（关闭窗口/无修改直接关）时清除自动保存；崩溃（进程被杀、断电）不会走到这里，
+        // 下次启动即可通过「恢复未保存的工作」找回。恢复弹窗尚未作答就退出时保留自动保存。
+        self.exiting.store(true, Ordering::SeqCst);
+        if self.recovery.is_none() && !self.recovery_pending {
+            self.project_service.clear_autosave();
         }
     }
 }

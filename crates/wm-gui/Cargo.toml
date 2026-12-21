@@ -17,3 +17,4 @@ wm-app.workspace = true
 tokio.workspace = true
 eframe = "0.31"
 egui = "0.31"
+rfd = "0.15"

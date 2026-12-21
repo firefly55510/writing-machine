@@ -6,9 +6,13 @@
 //!
 //! - [`device`]：连接目标（仿真器/真实串口）、固件识别与 [`DeviceSession`] 会话句柄。
 //! - [`worker`]：后台排版/渲染/导出的 [`PreviewWorker`]，界面线程只提交任务与取回结果。
+//! - [`project`]：项目文件 `.wmp`（zip 容器）、自动保存与最近打开列表。
+//! - [`sim`]：作业模拟时间线（带回放时长的运动段，耗时统计与预检一致）。
 #![forbid(unsafe_code)]
 
 pub mod device;
+pub mod project;
+pub mod sim;
 pub mod worker;
 
 use std::path::Path;
@@ -19,6 +23,11 @@ pub use device::{
     list_serial_ports, ConnectRequest, ConnectTarget, DeviceCommand, DeviceOutcome, DeviceResult,
     DeviceSession,
 };
+pub use project::{
+    Job, Project, ProjectResource, ProjectService, ProjectTabState, TabId, PROJECT_EXTENSION,
+    PROJECT_VERSION,
+};
+pub use sim::{SimKind, SimSegment, Simulation};
 pub use worker::{
     render_export_png, GcodeExport, PreviewWorker, ProcessJob, ProcessKind, WorkerOutcome,
 };
@@ -40,7 +49,8 @@ use wm_machine::event::EventSink;
 use wm_machine::transport::Transport;
 
 /// 当前会话的工作区：用户设置 + 当前机器档案。
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Workspace {
     pub settings: AppSettings,
     pub profile: MachineProfile,

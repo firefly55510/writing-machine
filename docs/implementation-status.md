@@ -9,28 +9,28 @@
 | --- | --- | --- | --- |
 | `wm-core` | ✅ 完成 | 2 | 领域模型、`AppSettings` / `MachineProfile`、四方言/原点/坐标变换、`Artwork`；新增 `MachineLimits`（工作区域/速度/功率上限，旧 JSON 缺省回落未配置），`TextParams` 增首行/悬挂缩进，`Align::Disperse`，Table/Grid/Edge/Thinning/Squiggle/Lines 参数对齐 Java 滑块默认位 |
 | `wm-geometry` | ✅ 完成 | 9 | `BBox`、RDP 简化、`smooth`/`resample`/`split_where`/`dedup`；新增 `scanlines`（蛇形扫描线）与 `fill_polylines_evenodd` |
-| `wm-font` | ✅ 完成 | 6 | `.gfont` v1–v5（v5 TEA 解密、zip 字形）、笔位度量、`Gfont::from_glyphs` |
+| `wm-font` | ✅ 完成 | 7 | `.gfont` v1–v5（v5 TEA 解密、zip 字形）、笔位度量、`Gfont::from_glyphs` |
 | `wm-storage` | ✅ 完成 | 6 | `default.properties` 全键、`settings.json`、legacy 迁移；`MachineProfile` 兼容缺少 `limits` 的旧 JSON |
-| `wm-gcode` | ✅ 完成 | 31 | `plan` + 四方言 `Dialect` + `emit_program` + 响应解析；新增 `validate` 作业预检（坐标有限性/越界/速度/激光功率/固件-笔控兼容性 + 笔画/距离/耗时统计） |
-| `wm-machine` | ✅ 完成（PTY 回环验证） | 16 | `Transport`（+ `serial` feature 的 `SerialTransport`）、`DeviceDriver` 状态机、四仿真器 + `MockTransport`/`Fault`；串口经 PTY 回环验证四固件握手 |
-| `wm-layout` | ✅ 完成 | 28 | `text`（折行/对齐/缩进/分页）、`grid`（每格一字+标点定位+行尾悬挂）、`table`（DOCX/XLSX/TSV→单元格+表格线）、`template`（誊写模板 JSON）；`LayoutService` 分派全部六变体 |
-| `wm-render` | ✅ 完成 | 7 | `Viewport::fit`、`render_page_rgba/png`、`render_artwork_png`（tiny-skia） |
-| `wm-app` | ✅ 完成 | 24 | `AppService`：排版/规划/导出/渲染/连机/下发/点动/回零/写设置；`device` 模块（`ConnectTarget` 仿真器/串口、固件自动识别、`DeviceSession`）、`worker` 模块（`PreviewWorker` 后台排版/分页渲染/G-code/PNG 导出）；`validate_current_job`、`send_job` 预检拦截、`send_last_job_confirmed` |
+| `wm-gcode` | ✅ 完成 | 32 | `plan` + 四方言 `Dialect` + `emit_program` + 响应解析；新增 `validate` 作业预检（坐标有限性/越界/速度/激光功率/固件-笔控兼容性 + 笔画/距离/耗时统计） |
+| `wm-machine` | ✅ 完成（PTY 回环验证） | 17 | `Transport`（+ `serial` feature 的 `SerialTransport`）、`DeviceDriver` 状态机、四仿真器 + `MockTransport`/`Fault`；串口经 PTY 回环验证四固件握手 |
+| `wm-layout` | ✅ 完成 | 29 | `text`（折行/对齐/缩进/分页）、`grid`（每格一字+标点定位+行尾悬挂）、`table`（DOCX/XLSX/TSV→单元格+表格线）、`template`（誊写模板 JSON）；`LayoutService` 分派全部六变体 |
+| `wm-render` | ✅ 完成 | 7 | `Viewport::fit`、`render_page_rgba/png`、`render_artwork_png`（tiny-skia）；GUI 预览改用矢量画布后仍供 PNG 导出 |
+| `wm-app` | ✅ 完成 | 37 | `AppService`：排版/规划/导出/渲染/连机/下发/点动/回零/写设置；`device` 模块（`ConnectTarget` 仿真器/串口、固件自动识别、`DeviceSession`）、`worker` 模块（`PreviewWorker` 后台排版/G-code/PNG 导出）；`project` 模块（`TabId`、`ProjectTabState`/`Job` 迁入、`Project`、`.wmp` zip 读写 + sha256 资产校验、`ProjectService` 自动保存与最近列表）；`sim` 模块（`Simulation`/`SimSegment`/`SimKind` 作业模拟时间线）；`validate_current_job`、`send_job` 预检拦截、`send_last_job_confirmed` |
 | `wm-cli` | ✅ 完成 | — | `version/help/fonts/gcode/render/sim/send/selfcheck`；按扩展名自动分派图像/矢量/文档，`--grid/--table/--image-mode/--vector/--template` |
-| `wm-gui` | ✅ 十标签页 + 深色主题 + 薄壳后台任务 | — | eframe/egui 0.31：10 个处理标签页、字库下拉、多页预览、文件加载/拖拽、模板编辑；机器面板支持「仿真器 / 串口设备」（端口刷新/波特率/固件自动识别）、点动、彩色日志；中央「作业预检」卡片与告警确认框、安全限位编辑；排版/渲染/导出/设备操作全部走 `wm-app` 后台任务 |
-| `wm-raster` | ✅ 完成（M4） | 17 | `decode`/`binary`/`box_blur`、Zhang–Suen 细化、骨架追踪、crack 边界轮廓、波浪线；`vectorize`/`vectorize_px`/`place_on_page`（image 0.25） |
-| `wm-vector` | ✅ 完成（M4） | 11 | SVG（usvg 0.45 曲线展平、96dpi→mm）、DXF（LINE/LWPOLYLINE 含凸度/POLYLINE/CIRCLE/ARC/ELLIPSE/SPLINE/INSERT）；PDF 暂返回未支持 |
-| `wm-doc` | ✅ 完成（M5） | 9 | DOCX（段落红字、表格 gridSpan/vMerge）、XLSX（红字、日期/百分比格式、合并区、行高列宽）；`extract_bytes`/`first_table_grid`/`first_sheet_grid`（zip 2 + roxmltree 0.20） |
+| `wm-gui` | ✅ 十标签页 + 深色主题 + 薄壳后台任务 + 项目文件 + 矢量画布/模拟回放 | 3 | eframe/egui 0.31：10 个处理标签页、字库下拉、文件加载/拖拽、模板编辑；机器面板支持「仿真器 / 串口设备」（端口刷新/波特率/固件自动识别）、点动、彩色日志；中央「作业预检」卡片与告警确认框、安全限位编辑；排版/渲染/导出/设备操作全部走 `wm-app` 后台任务；项目工具栏（新建/打开/保存/另存为/最近打开，原生 `rfd` 对话框）、标题脏标记、定时与静默自动保存、启动恢复弹窗、关闭前三选一确认；`canvas` 模块（交互式矢量画布，替代 640×840 位图纹理预览）与模拟回放卡片 |
+| `wm-raster` | ✅ 完成（M4） | 18 | `decode`/`binary`/`box_blur`、Zhang–Suen 细化、骨架追踪、crack 边界轮廓、波浪线；`vectorize`/`vectorize_px`/`place_on_page`（image 0.25） |
+| `wm-vector` | ✅ 完成（M4） | 14 | SVG（usvg 0.45 曲线展平、96dpi→mm）、DXF（LINE/LWPOLYLINE 含凸度/POLYLINE/CIRCLE/ARC/ELLIPSE/SPLINE/INSERT）；PDF 暂返回未支持 |
+| `wm-doc` | ✅ 完成（M5） | 11 | DOCX（段落红字、表格 gridSpan/vMerge）、XLSX（红字、日期/百分比格式、合并区、行高列宽）；`extract_bytes`/`first_table_grid`/`first_sheet_grid`（zip 2 + roxmltree 0.20） |
 | `wm-cloud` | ⬜ 可选 feature `cloud`（默认关） | — | 未实现 |
 
-合计 **175** 个单元测试，`cargo test --workspace --all-features` 全绿。
+合计 **192** 个单元测试，`cargo test --workspace --all-features` 全绿。
 
 ## 2. 构建与测试
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"        # 本机工具链 rustc 1.100.1，最低 Rust 1.82+
 cd writing-machine
-cargo test  --workspace --all-features      # 175 passed
+cargo test  --workspace --all-features      # 192 passed
 cargo build --workspace --all-features      # 产出 target/debug/wm 与 target/debug/wm-gui（GUI 默认启用串口）
 cargo build -p wm-cli --features serial     # 启用真实串口 `wm send`
 tools/serial_verify.sh /path/to/gcodeFonts  # 四固件 PTY 回环握手验证
@@ -124,18 +124,38 @@ SVG（rect+circle 2 笔画）、DXF（4 线+圆 5 笔画）、楷体格子（48 
 - 顶部标题 + 全局动作（刷新预览/导出 G-code/导出 PNG/输出路径）+ 十标签页栏：
   文字 / 字库 / 誊写模板 / 格子 / 波浪图 / 单线字 / 边缘图 / 实心图 / SVG 矢量 / CAD 图纸。
 - 左侧：字库下拉 + 回退开关 + 当前标签页参数 + 页面设置（A4/A5/16开/32开、边距）+「应用并预览」。
-- 中央：深色画布预览，多页翻页（上一页/下一页），笔画计数；预览下方「作业预检」卡片显示笔画数、绘制/空移距离、预计耗时与阻塞错误/告警列表。
+- 中央：交互式矢量画布（P4，`crates/wm-gui/src/canvas.rs`，直接以 `egui::Painter` 绘制当前页笔画折线，不再使用 640×840 位图纹理与 ScrollArea；`wm-render` 仅保留 PNG 导出）+ 多页翻页（上一页/下一页）+ 工具条「适应页面 / 1:1 / 网格 / 空移 / 方向 / 工作区」；下方「作业模拟」卡片与「作业预检」卡片（笔画数、绘制/空移距离、预计耗时与阻塞错误/告警列表）。
 - 右侧：连接方式切换（仿真器 / 串口设备）；串口设备支持端口下拉 + 刷新、常用波特率（115200/250000/9600/57600/230400）、固件下拉（自动识别/Grbl/Marlin/EBB/KAT），连接中显示 spinner 并禁用按钮，连接后显示固件与版本；下发作业在预检有阻塞错误时禁用并提示原因，仅有告警时弹出确认框；点动 X±/Y±/回零/写入机器设置、机器档案与安全限位编辑（笔控、激光功率、工作宽高、最大走线/点动速度、激光最大功率）、彩色命令日志；串口 I/O 失败（热拔出/掉线）时提示连接中断并降级为未连接。
-- 排版/预览/分页渲染/导出/连接/点动/下发全部经 `wm-app` 的 `PreviewWorker` 与 `DeviceSession` 在后台执行，UI 线程不阻塞；过期预览结果按 generation 丢弃。
+- 排版/预览/导出/连接/点动/下发全部经 `wm-app` 的 `PreviewWorker` 与 `DeviceSession` 在后台执行，UI 线程不阻塞；过期预览结果按 generation 丢弃。
 - 图像/矢量标签页支持路径加载与文件拖拽，加载后自动刷新预览；誊写模板支持多文本框增删与缩进编辑。
 - 靛蓝深色主题（`apply_theme`），系统中文字体回退（msyh/simhei/NotoSansCJK/PingFang）。
-- 已在 vm Xvfb + 软件 GL 下截图验证：文字/格子/实心图标签页、机器连接握手日志均正常渲染（P2 串口面板/预检卡片仅通过编译与逻辑单测验证，尚未截图目检）。
+- 项目文件（P3）：顶栏显示项目名与未保存 `*`，提供「新建 / 打开… / 保存（Ctrl+S）/ 另存为…（Ctrl+Shift+S）/ 最近打开」，文件对话框为原生 `rfd`（仅 `wm-gui` 依赖）；标题栏同步为 `项目名 — writing-machine`；有未保存修改时新建/打开/关闭窗口统一弹出「保存 / 不保存 / 取消」三选一（关闭走 `close_requested` + `ViewportCommand::CancelClose`）。
+- 自动保存：有修改且距最后一次改动 ≥5 秒（静默）或距上次写入 ≥60 秒时写 `<数据目录>/autosave.wmp`（默认 `%APPDATA%\writing-machine`，可用 `WM_DATA_DIR` 覆盖）；正常退出（`Drop`）清除自动保存，崩溃/强杀后重启弹出「恢复未保存的工作 / 丢弃」。
+- 已在 vm Xvfb + 软件 GL 下截图验证：文字/格子/实心图标签页、机器连接握手日志均正常渲染（P2 串口面板/预检卡片、P3 项目工具栏/弹窗、P4 矢量画布与模拟回放仅通过编译、clippy 与逻辑单测验证，尚未截图目检或手动点按冒烟）。
+
+## 5.1 项目文件 `.wmp`（P3）
+
+- 数据模型在 `crates/wm-app/src/project.rs`：`TabId`（10 个标签页，serde snake_case）、`ProjectTabState`（原 `wm-gui` 的 `TabState`，含十个标签页参数、`CopyTemplate`、`file_data` 仅内存）、`Job`、`Project`（`version/tab/tabs/selected_font/font_fallback/firmware/workspace(设置+机器档案含 limits)/source_paths/assets`）、`ProjectResource { name, sha256, bytes }`；`wm-gui/src/tabs.rs` 只保留 egui 渲染函数。
+- 文件为 zip 容器：`project.json`（`#[serde(default)]` 缺字段回落默认，`version > PROJECT_VERSION` 拒绝并提示升级）+ `assets/<sha256前16位>_<原文件名>`；加载逐项校验 sha256，不匹配/缺失给出含资产名与期望/实际值的可读错误。保存为原子写入（`.tmp` + rename）。
+- `ProjectService`：`save/load/save_autosave/load_autosave/take_autosave/clear_autosave/recent/add_recent`；最近列表存 `<数据目录>/recent.json`（`wm-storage::JsonStore`），上限 10、去重置顶、失效路径自动剔除并回写。
+- 单测（`wm-app` 新增 7 项）：`Project` 往返（十标签页参数/模板/sha256 嵌入资产）、旧 JSON 缺字段回落默认、篡改资产/缺资产的 sha256 可读错误、高版本与非 zip 拒绝、自动保存 save/take/clear、最近列表去重/上限/剔除失效（含 60 秒级与字库扫描慢测试无关的独立用例）、`ProjectTabState::job` 在 serde 迁移后仍可构造排版作业。
+- 手动验收尚未在 GUI 中逐项点按（自动保存/恢复需通过结束进程模拟崩溃）；逻辑由上述单测覆盖。
+
+## 5.2 矢量画布与作业模拟（P4）
+
+- `wm-app::sim`（`crates/wm-app/src/sim.rs`）：`Simulation { segments, total_secs, stats }`、`SimSegment { kind: SimKind::{Rapid, Draw}, from, to, duration_secs }`（`point_at(frac)` 线性插值）；`Simulation::build(&Toolpath, &MachineProfile, &AppSettings)` 与 `wm-gcode::validate_job` 同口径——`PenUp/PenDown` 延时折叠进紧随其后的运动段（末尾剩余并入最后一段，无运动时仅体现在 `total_secs`），`Rapid` 用 `jog_speed`、`Linear` 用动作自带 `feed`，`total_secs == stats.estimated_secs`；`Simulation::pen_at(secs)` 返回任意时刻笔尖（机器坐标）位置，供逐帧回放。
+- `wm-app::sim` 单测 4 项：段数与总时长含抬落笔延时、末尾延时折叠、`total_secs/stats` 与 `validate_job` 一致、EBB 单轴 `XM` 行时长与模拟 draw 时长抽查一致（允许 1 ms 取整）。
+- `wm-gui::canvas`（`crates/wm-gui/src/canvas.rs`）：`CanvasState::show(ui, &CanvasParams)`；滚轮以光标为中心缩放（0.1×–40×）、中键或 空格+左键 拖拽平移、「适应页面」/「1:1（96 dpi）」；页面边框、边距虚线、工作区域矩形（`limits.has_area()`，将页面点经 `CoordTransform::apply_page` 判定越界，越界笔画标红）；「空移」淡虚线、「方向」每笔起点小箭头、「网格」5/10/50 mm 自适应；悬停青色、点击选中黄色（点空白取消），状态栏显示「已选/悬停 第 N 笔画：点数 · 长度 mm」；空格键轻按切换模拟播放/暂停（输入框聚焦或用于平移时不触发）。
+- 大文档优化：每页笔画 AABB 缓存（`artwork_gen/page` 变化时重建），按视口 AABB 裁剪；笔画数 > 2 万时限制单帧提交 25,000 笔画并提示「已按视口裁剪」，方向箭头单帧上限 3,000；缩放较小时（< 1.5 / < 0.5 px/mm）对点位密集的笔画 1/2、1/4 抽稀（始终保留末点与闭合边）。
+- 模拟回放：卡片提供「▶ 播放 / ⏸ 暂停 / ⏮ 重置」、速度 1×/4×/16×/最大（64×）、可拖动进度条与 `MM:SS.s` 时钟；「模拟叠层」在画布上叠加已完成绘制实线（绿）、当前笔尖（橙色圆点）、空移淡虚线（勾选空移时）与未绘制部分的淡灰底图；信息行显示总笔画数、绘制/空移距离、预计耗时，并按页列出「笔画数 / 长度 mm」；`MachineEvent::Progress{sent,total}` 下发进度按比例同步回放光标（可选联动）。
+- `wm-gui::canvas` 单测 3 项：`machine_to_page` 是 `apply_page` 的逆变换（4 原点 × swap/invert 全组合）、限位矩形与越界判定随轴反转正确、笔画 AABB 与点/线段拾取距离。
+- 验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --all-features -- -D warnings`、`cargo test --workspace --all-features`（192 项全绿）、`cargo build --workspace --all-features`；GUI 画布缩放/平移/回放手感尚未在窗口内手动目检。
 
 ## 6. 剩余工作
 
 1. 实机/实串口复测 `wm send` 与 GUI 串口连接（含固件自动识别）的四固件握手（PTY 回环已通过，见 `serial-verification.md`）。
 2. PDF 导入（`wm-vector`）。
-3. 誊写模板背景图渲染、GUI 缩放平移与进度条增强。
-4. 项目文件 `.wmp`、自动保存与恢复、原生文件对话框（P3）。
-5. 矢量交互画布与作业模拟回放（P4）。
-6. Windows 中文环境确认系统字体加载与真实串口枚举（COM 口）。
+3. 誊写模板背景图渲染。
+4. GUI 内手动冒烟 P3（保存→关闭→重新打开、杀进程后恢复提示、关闭前三选一）与 P4（3000 笔画缩放平移流畅度、回放拖动/暂停、模拟叠层）。
+5. Windows 中文环境确认系统字体加载与真实串口枚举（COM 口）。
+6. P5 收尾：按实施计划执行最终门禁、文档与发布检查。

@@ -108,14 +108,6 @@ pub enum WorkerOutcome {
         generation: u64,
         result: std::result::Result<Artwork, String>,
     },
-    /// 某一页的预览栅格（RGBA8，`width × height × 4`）。
-    Page {
-        generation: u64,
-        page: usize,
-        width: u32,
-        height: u32,
-        rgba: Vec<u8>,
-    },
     /// G-code 生成并尝试写入文件完成。
     ///
     /// `result` 为 `Err` 表示排版/规划失败（此时没有可用 Toolpath，不得下发）；
@@ -192,7 +184,7 @@ impl PreviewWorker {
         self.latest.fetch_add(1, Ordering::SeqCst) + 1
     }
 
-    /// 使在途预览及其分页渲染全部失效，返回新的编号。
+    /// 使在途预览全部失效，返回新的编号。
     ///
     /// 当界面侧无法提交新预览（例如当前标签页缺少输入文件）时使用，
     /// 保证旧任务完成后的结果因编号不匹配而被丢弃。
@@ -200,10 +192,10 @@ impl PreviewWorker {
         self.bump()
     }
 
-    /// 提交完整预览：排版 + 首页渲染（`width × height`，四周留 14px 边距）。
+    /// 提交预览：仅后台排版（矢量画布直接绘制笔画，不再渲染位图预览页）。
     ///
     /// 返回本次预览编号；界面应以该编号过滤 [`WorkerOutcome`]。
-    pub fn submit_preview(&mut self, job: ProcessJob, width: u32, height: u32) -> u64 {
+    pub fn submit_preview(&mut self, job: ProcessJob) -> u64 {
         let generation = self.bump();
         let latest = self.latest.clone();
         let tx = self.tx.clone();
@@ -214,71 +206,12 @@ impl PreviewWorker {
             if latest.load(Ordering::SeqCst) != generation {
                 return;
             }
-            match result {
-                Ok(artwork) => {
-                    let first = artwork.pages.first().map(|page| {
-                        let viewport = Viewport::fit(page.size, width, height, 14.0);
-                        wm_render::render_page_rgba(page, &viewport)
-                    });
-                    let _ = tx.send(WorkerOutcome::Preview {
-                        generation,
-                        result: Ok(artwork),
-                    });
-                    if let Some(rgba) = first {
-                        if latest.load(Ordering::SeqCst) == generation {
-                            let _ = tx.send(WorkerOutcome::Page {
-                                generation,
-                                page: 0,
-                                width,
-                                height,
-                                rgba,
-                            });
-                        }
-                    }
-                }
-                Err(e) => {
-                    let _ = tx.send(WorkerOutcome::Preview {
-                        generation,
-                        result: Err(e.to_string()),
-                    });
-                }
-            }
+            let _ = tx.send(WorkerOutcome::Preview {
+                generation,
+                result: result.map_err(|e| e.to_string()),
+            });
         });
         generation
-    }
-
-    /// 渲染指定页用于翻页预览；若期间提交了新的预览任务，结果会被丢弃。
-    pub fn submit_page(
-        &mut self,
-        generation: u64,
-        artwork: Arc<Artwork>,
-        page: usize,
-        width: u32,
-        height: u32,
-    ) {
-        let latest = self.latest.clone();
-        let tx = self.tx.clone();
-        let guard = InFlightGuard::new(self.in_flight.clone());
-        self.handle.spawn_blocking(move || {
-            let _guard = guard;
-            if latest.load(Ordering::SeqCst) != generation {
-                return;
-            }
-            let Some(p) = artwork.pages.get(page) else {
-                return;
-            };
-            let viewport = Viewport::fit(p.size, width, height, 14.0);
-            let rgba = wm_render::render_page_rgba(p, &viewport);
-            if latest.load(Ordering::SeqCst) == generation {
-                let _ = tx.send(WorkerOutcome::Page {
-                    generation,
-                    page,
-                    width,
-                    height,
-                    rgba,
-                });
-            }
-        });
     }
 
     /// 后台执行「排版 → 规划 → G-code → 写文件」。不改变预览编号。
@@ -466,10 +399,10 @@ mod tests {
     }
 
     #[test]
-    fn submit_preview_returns_artwork_and_first_page() {
+    fn submit_preview_returns_artwork_without_bitmap_page() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let mut worker = PreviewWorker::new(rt.handle().clone());
-        let gen = worker.submit_preview(job("中文"), 64, 64);
+        let gen = worker.submit_preview(job("中文"));
         assert_eq!(gen, 1);
 
         let mut pending = Vec::new();
@@ -482,43 +415,29 @@ mod tests {
             WorkerOutcome::Preview {
                 result: Ok(art), ..
             } => assert_eq!(art.stroke_count(), 2),
-            other => panic!(
-                "unexpected: {}",
-                matches!(other, WorkerOutcome::Preview { .. })
-            ),
-        }
-        let page = wait_for(
-            &mut worker,
-            &mut pending,
-            |o| matches!(o, WorkerOutcome::Page { generation, .. } if *generation == gen),
-        );
-        match page {
-            WorkerOutcome::Page {
-                page,
-                width,
-                height,
-                rgba,
-                ..
-            } => {
-                assert_eq!(page, 0);
-                assert_eq!(rgba.len(), (width * height * 4) as usize);
-            }
             _ => unreachable!(),
         }
-        // 任务结束后 in_flight 归零
+        // 预览不再生成位图页：等待任务结束后队列中只有 Preview 结果
         let deadline = Instant::now() + Duration::from_secs(2);
         while worker.has_in_flight() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(!worker.has_in_flight());
+        pending.extend(worker.poll());
+        assert!(
+            !pending
+                .iter()
+                .any(|o| !matches!(o, WorkerOutcome::Preview { .. })),
+            "预览任务不应再回传位图页"
+        );
     }
 
     #[test]
     fn newer_preview_supersedes_older_generation() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let mut worker = PreviewWorker::new(rt.handle().clone());
-        let old = worker.submit_preview(job("中文"), 64, 64);
-        let new = worker.submit_preview(job("中"), 64, 64);
+        let old = worker.submit_preview(job("中文"));
+        let new = worker.submit_preview(job("中"));
         assert!(new > old);
 
         // 最终一定能拿到最新编号的预览，且旧编号的预览不允许在新编号之后才被采纳。
@@ -602,7 +521,7 @@ mod tests {
     fn submit_png_writes_png_file() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let mut worker = PreviewWorker::new(rt.handle().clone());
-        let gen = worker.submit_preview(job("中文"), 64, 64);
+        let gen = worker.submit_preview(job("中文"));
         let mut pending = Vec::new();
         let preview = wait_for(
             &mut worker,
