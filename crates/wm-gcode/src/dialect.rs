@@ -81,6 +81,9 @@ pub trait Dialect: Send {
     /// 握手阶段从版本文本更新方言状态（如 Grbl 版本决定点动语法）。
     fn set_version(&mut self, _version: &str) {}
 
+    /// 更新机器档案/起止脚本，保留版本、步进位置等运行期状态。
+    fn update_config(&mut self, config: DialectConfig);
+
     /// 当前已知的固件版本串。
     fn version(&self) -> Option<String> {
         None
@@ -231,6 +234,10 @@ impl GrblDialect {
 impl Dialect for GrblDialect {
     fn firmware(&self) -> Firmware {
         Firmware::Grbl
+    }
+
+    fn update_config(&mut self, config: DialectConfig) {
+        self.config = config;
     }
 
     fn line_ending(&self) -> &'static str {
@@ -441,6 +448,10 @@ impl Dialect for MarlinDialect {
         }
     }
 
+    fn update_config(&mut self, config: DialectConfig) {
+        self.config = config;
+    }
+
     fn line_ending(&self) -> &'static str {
         "\n"
     }
@@ -628,6 +639,11 @@ impl EbbDialect {
 impl Dialect for EbbDialect {
     fn firmware(&self) -> Firmware {
         Firmware::Ebb
+    }
+
+    fn update_config(&mut self, config: DialectConfig) {
+        // 仅替换配置，保留 pos_steps / residual / sent_steps / pen_down 运行期状态
+        self.config = config;
     }
 
     fn line_ending(&self) -> &'static str {
@@ -1118,6 +1134,36 @@ mod tests {
             let d = dialect_for(DialectConfig::new(profile(fw)));
             assert_eq!(d.firmware().as_str(), name);
         }
+    }
+
+    #[test]
+    fn update_config_preserves_runtime_state() {
+        // EBB：换档案不能丢失步进位置/笔态，否则后续相对移动与回退会错位
+        let mut p = profile(Firmware::Ebb);
+        p.mm_to_steps = 100;
+        let mut ebb = EbbDialect::new(DialectConfig::new(p.clone()));
+        let _ = ebb.begin();
+        let _ = ebb.pen(false);
+        let _ = ebb.linear(Point::new(2.0, 0.0), 600);
+        let state = (ebb.pos_steps, ebb.residual, ebb.sent_steps, ebb.pen_down);
+        let mut p2 = p;
+        p2.servo_speed = 1234;
+        ebb.update_config(DialectConfig::new(p2));
+        assert_eq!(
+            (ebb.pos_steps, ebb.residual, ebb.sent_steps, ebb.pen_down),
+            state
+        );
+        assert_eq!(ebb.config.profile.servo_speed, 1234);
+
+        // Grbl：换档案保留握手阶段解析出的版本（决定点动/设置语法）
+        let mut grbl = GrblDialect::new(DialectConfig::new(profile(Firmware::Grbl)));
+        grbl.set_version("0.9j");
+        let mut gp = profile(Firmware::Grbl);
+        gp.laser_power = 333;
+        grbl.update_config(DialectConfig::new(gp));
+        assert_eq!(grbl.version().as_deref(), Some("0.9j"));
+        assert!(!grbl.is_v11());
+        assert_eq!(grbl.config.profile.laser_power, 333);
     }
 
     #[test]

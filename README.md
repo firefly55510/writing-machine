@@ -3,9 +3,11 @@
 用现代 Rust 重写**奎享雕刻**（`kuixian-engraving`，原 Java/Swing + JOGL + 32 位 JRE）的框架级实现：
 面向写字机 / 笔式绘图机的导入、排版、路径规划、G-code 与设备指令生成、串口控制与桌面界面。
 
-> **当前阶段：M0–M5 主线 + 十标签页 GUI 已实现**。文字/字库/格子/表格/誊写模板排版、图像四模式（边缘/细化/波浪/扫描线）、
+> **当前阶段：M0–M5 主线 + 十标签页 GUI + 工程化加固（P0–P2）已实现**。文字/字库/格子/表格/誊写模板排版、图像四模式（边缘/细化/波浪/扫描线）、
 > SVG/DXF 矢量导入（**PDF 导入暂未支持**）、DOCX/XLSX 红字抽取 → 路径规划 → 四方言 G-code/指令（Grbl / Marlin / K_AT / EBB）→
-> 预览渲染 → 协议仿真器 / 串口驱动 → CLI 与深色主题桌面工作台全部打通；`cargo test --workspace` 152 项单测全绿，
+> 预览渲染 → 协议仿真器 / 真实串口 → CLI 与深色主题桌面工作台全部打通；界面层的排版/渲染/导出/设备操作均在后台执行，
+> 机器面板支持「仿真器 / 串口设备」连接（端口刷新、波特率、固件自动识别）与下发前安全预检（越界/超速/超功率/笔控兼容性拦截，`MachineLimits` 可在界面编辑）；
+> `cargo test --workspace --all-features` 175 项单测全绿，
 > `wm selfcheck` 20 项全 `[ok]`，`tools/serial_verify.sh` 四固件 PTY 回环握手全通过（未接实机）。
 > `wm-cloud` 为未实现的占位 crate（默认关闭），不应当作已完成功能使用。
 > 各 crate 的详细实现状态、与 Java 原版对齐的细节和剩余缺口见 **[docs/implementation-status.md](docs/implementation-status.md)**，
@@ -66,8 +68,8 @@ writing-machine/
 需要 Rust 1.82+（开发验证使用 rustc 1.100.1）。
 
 ```bash
-cargo test  --workspace                    # 152 项单测
-cargo build --workspace                    # target/debug/wm 与 target/debug/wm-gui
+cargo test  --workspace --all-features     # 175 项单测
+cargo build --workspace --all-features     # target/debug/wm 与 target/debug/wm-gui（GUI 默认启用串口）
 cargo build -p wm-cli --features serial    # 启用真实串口 wm send
 cargo run -p wm-cli -- version
 cargo run -p wm-cli -- help
@@ -90,7 +92,7 @@ wm sim    out.gcode --firmware grbl                         # 用协议仿真器
 wm selfcheck --font-dir gcodeFonts                          # 资源与功能自检（20 项）
 wm send   out.gcode --port COM7 --baud 115200               # 串口下发，需 --features serial
 tools/serial_verify.sh gcodeFonts                           # 四固件 PTY 回环握手验证
-wm-gui                                                      # 桌面工作台（十标签页，eframe/egui）
+wm-gui                                                      # 桌面工作台（十标签页，仿真器/串口连接，作业预检，后台任务）
 ```
 
 `gcode` / `render` 支持 `--font-dir --font --font-text --page WxH --left/--right/--top/--bottom

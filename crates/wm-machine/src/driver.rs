@@ -106,6 +106,11 @@ impl DeviceDriver {
         }
     }
 
+    /// 替换方言配置（机器档案/起止脚本更新时调用），保持当前传输、连接状态与方言运行期状态。
+    pub fn update_config(&mut self, config: DialectConfig) {
+        self.dialect.update_config(config);
+    }
+
     /// 绑定事件通道（可在 connect 前或后调用）。
     pub fn with_sink(mut self, sink: UnboundedSender<MachineEvent>) -> Self {
         self.sink = Some(sink);

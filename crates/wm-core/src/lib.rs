@@ -10,7 +10,8 @@ pub mod process;
 
 pub use artwork::{Artwork, Page, Point, Polyline, Size, Stroke};
 pub use config::{
-    Align, AppSettings, CoordTransform, DrawQuality, Firmware, MachineProfile, Origin, PenMode,
+    Align, AppSettings, CoordTransform, DrawQuality, Firmware, MachineLimits, MachineProfile,
+    Origin, PenMode,
 };
 pub use error::{Error, Result};
 pub use process::{

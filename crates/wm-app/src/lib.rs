@@ -24,6 +24,8 @@ pub use worker::{
 };
 
 // 供界面层使用的公开数据类型（界面层无需直接依赖这些底层 crate）。
+pub use wm_core::MachineLimits;
+pub use wm_gcode::{validate_job, IssueCode, JobStats, JobValidation, Toolpath, ValidationIssue};
 pub use wm_layout::{CopyTemplate, IndentKind, TextItem};
 pub use wm_machine::{FirmwareInfo, JobOutcome, MachineEvent};
 pub use wm_storage::Defaults;
@@ -33,12 +35,12 @@ use wm_core::{
     TextParams,
 };
 use wm_font::FontLibrary;
-use wm_gcode::{dialect_for, emit_program, plan, DialectConfig, PlanOptions, Toolpath};
+use wm_gcode::{dialect_for, emit_program, plan, DialectConfig, PlanOptions};
 use wm_machine::event::EventSink;
 use wm_machine::transport::Transport;
 
 /// 当前会话的工作区：用户设置 + 当前机器档案。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Workspace {
     pub settings: AppSettings,
     pub profile: MachineProfile,
@@ -303,8 +305,35 @@ impl AppService {
         result
     }
 
-    /// 下发给定动作序列；进度/应答通过连接时的事件通道上报。
+    /// 用当前机器档案与设置对给定动作序列做安全预检。
+    pub fn validate_toolpath(&self, toolpath: &Toolpath) -> JobValidation {
+        validate_job(toolpath, &self.workspace.profile, &self.workspace.settings)
+    }
+
+    /// 预检当前将要下发的作业：优先使用已生成的动作序列，否则按最近一次排版结果现场规划。
+    pub fn validate_current_job(&self) -> Option<JobValidation> {
+        if let Some(toolpath) = &self.toolpath {
+            Some(self.validate_toolpath(toolpath))
+        } else {
+            self.artwork
+                .as_ref()
+                .map(|artwork| self.validate_toolpath(&self.plan_artwork(artwork)))
+        }
+    }
+
+    /// 下发给定动作序列：先做安全预检（存在阻塞错误直接拒绝），进度/应答通过事件通道上报。
     pub async fn send_job(&mut self, job: &Toolpath) -> Result<JobOutcome> {
+        let validation = self.validate_toolpath(job);
+        if validation.is_blocking() {
+            let message = format!("作业预检未通过：{}", validation.blocking_summary());
+            self.last_error = Some(message.clone());
+            return Err(Error::InvalidData(message));
+        }
+        self.dispatch_job(job).await
+    }
+
+    async fn dispatch_job(&mut self, job: &Toolpath) -> Result<JobOutcome> {
+        self.sync_session_config();
         let session = self
             .session
             .as_mut()
@@ -329,6 +358,9 @@ impl AppService {
     }
 
     /// 下发最近一次导出的作业（需先 `export_gcode` 或设置 `toolpath`）。
+    ///
+    /// 存在阻塞性预检错误时拒绝下发；仅有非阻塞告警时直接下发（需要二次确认请用
+    /// [`Self::send_last_job_confirmed`]）。
     pub async fn send_last_job(&mut self) -> Result<JobOutcome> {
         let job = self
             .toolpath
@@ -337,22 +369,55 @@ impl AppService {
         self.send_job(&job).await
     }
 
+    /// 经用户确认后下发最近一次作业：阻塞错误一律拒绝；`allow_warnings = false` 时
+    /// 存在告警也拒绝（返回 [`Error::InvalidData`]），`true` 表示用户已知晓告警。
+    pub async fn send_last_job_confirmed(&mut self, allow_warnings: bool) -> Result<JobOutcome> {
+        let job = self
+            .toolpath
+            .clone()
+            .ok_or_else(|| Error::Machine("尚未生成作业".into()))?;
+        let validation = self.validate_toolpath(&job);
+        if validation.is_blocking() {
+            let message = format!("作业预检未通过：{}", validation.blocking_summary());
+            self.last_error = Some(message.clone());
+            return Err(Error::InvalidData(message));
+        }
+        let warnings = validation.warnings().count();
+        if !allow_warnings && warnings > 0 {
+            let message = format!("作业预检有 {warnings} 条警告，需要确认后才能下发");
+            self.last_error = Some(message.clone());
+            return Err(Error::InvalidData(message));
+        }
+        self.dispatch_job(&job).await
+    }
+
     /// 取当前连接的取消标志（作业执行中置 `true` 可中止）。
     pub fn cancel_flag(&self) -> Option<Arc<AtomicBool>> {
         self.session.as_ref().map(|s| s.cancel_flag())
     }
 
+    /// 把当前工作区的机器档案与起止脚本同步到已连接会话的方言配置。
+    fn sync_session_config(&mut self) {
+        if self.session.is_some() {
+            let config = self.workspace.dialect_config();
+            if let Some(session) = self.session.as_mut() {
+                session.apply_config(config);
+            }
+        }
+    }
+
     /// 暂时取出设备会话（供界面层把长操作放到后台任务执行，避免阻塞 UI 线程）。
     ///
-    /// 操作结束后必须用 [`Self::restore_session`] 归还；取出期间
-    /// [`Self::is_connected`] 为 `false`，其它设备操作会报“未连接设备”。
+    /// 取出前会把当前工作区档案同步进会话方言；操作结束后必须用
+    /// [`Self::restore_session`] 归还；取出期间 [`Self::is_connected`] 为 `false`，
+    /// 其它设备操作会报“未连接设备”。
     pub fn take_session(&mut self) -> Option<DeviceSession> {
+        self.sync_session_config();
         self.session.take()
     }
 
-    /// 归还后台任务持有的设备会话，并同步自动识别出的机器档案。
+    /// 归还后台任务持有的设备会话；不覆盖会话取出期间用户对工作区档案的编辑。
     pub fn restore_session(&mut self, session: DeviceSession) {
-        self.workspace.profile = session.profile().clone();
         self.session = Some(session);
     }
 
@@ -368,6 +433,7 @@ impl AppService {
     }
 
     async fn session_exec(&mut self, command: DeviceCommand) -> Result<()> {
+        self.sync_session_config();
         let session = self
             .session
             .as_mut()
@@ -409,7 +475,7 @@ pub fn event_channel() -> (
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wm_core::{Align, Firmware, PageTemplate, Point, Polyline, Stroke};
+    use wm_core::{Align, Firmware, PageTemplate, PenMode, Point, Polyline, Stroke};
     use wm_font::{Gfont, Glyph};
     use wm_machine::testing::MockTransport;
 
@@ -805,5 +871,184 @@ mod tests {
             .err()
             .expect("不存在的端口应失败");
         assert!(err.to_string().contains("打开串口"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn preflight_blocks_out_of_bounds_job_before_driver_runs() {
+        use wm_gcode::{Action, Toolpath};
+
+        let mut app = app();
+        let (tx, mut rx) = event_channel();
+        app.connect_target(
+            ConnectTarget::Simulator {
+                firmware: Firmware::Grbl,
+            },
+            tx,
+        )
+        .await
+        .unwrap();
+        app.workspace.profile.limits = MachineLimits {
+            width: 100.0,
+            height: 100.0,
+            ..Default::default()
+        };
+        let job = Toolpath {
+            actions: vec![
+                Action::PenUp,
+                Action::Rapid {
+                    to: Point::new(150.0, 0.0),
+                },
+                Action::PenDown,
+                Action::Linear {
+                    to: Point::new(150.0, 10.0),
+                    feed: 1500,
+                },
+            ],
+        };
+        let validation = app.validate_toolpath(&job);
+        assert!(validation.is_blocking());
+        // 丢弃连接/握手阶段留下的事件，便于断言被拦截时没有任何新的收发
+        while rx.try_recv().is_ok() {}
+        let err = app.send_job(&job).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidData(_)), "{err}");
+        assert!(err.to_string().contains("超出工作区域"), "{err}");
+        // 驱动层未被调用：没有任何收发事件，会话仍保持连接且状态不是 Sending
+        assert!(rx.try_recv().is_err());
+        assert!(app.is_connected());
+        assert_ne!(app.state, SessionState::Sending);
+
+        // 预检通过的作业可以正常下发
+        let ok_job = Toolpath {
+            actions: vec![
+                Action::PenUp,
+                Action::Rapid {
+                    to: Point::new(10.0, 0.0),
+                },
+                Action::PenDown,
+                Action::Linear {
+                    to: Point::new(20.0, 0.0),
+                    feed: 1500,
+                },
+            ],
+        };
+        assert_eq!(app.send_job(&ok_job).await.unwrap(), JobOutcome::Completed);
+    }
+
+    #[tokio::test]
+    async fn send_last_job_confirmed_requires_ack_for_warnings() {
+        let mut app = app();
+        let (tx, _rx) = event_channel();
+        app.connect_target(
+            ConnectTarget::Simulator {
+                firmware: Firmware::Grbl,
+            },
+            tx,
+        )
+        .await
+        .unwrap();
+        app.export_gcode(
+            &SourceInput::Text("中".into()),
+            &LayoutParams::Text(text_params()),
+        )
+        .unwrap();
+        let validation = app.validate_current_job().unwrap();
+        assert!(!validation.is_blocking());
+        assert!(
+            validation.warnings().next().is_some(),
+            "默认未配置工作区域应产生告警"
+        );
+
+        let err = app.send_last_job_confirmed(false).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidData(_)), "{err}");
+        assert!(err.to_string().contains("警告"), "{err}");
+        assert_eq!(app.state, SessionState::Preview);
+
+        assert_eq!(
+            app.send_last_job_confirmed(true).await.unwrap(),
+            JobOutcome::Completed
+        );
+    }
+
+    #[tokio::test]
+    async fn live_profile_edits_apply_to_connected_driver_and_survive_restore() {
+        use wm_gcode::{Action, Toolpath};
+
+        let mut app = app();
+        let (tx, mut rx) = event_channel();
+        app.connect_target(
+            ConnectTarget::Simulator {
+                firmware: Firmware::Grbl,
+            },
+            tx,
+        )
+        .await
+        .unwrap();
+        while rx.try_recv().is_ok() {}
+
+        // 连接后修改笔控、激光功率与安全限位
+        app.workspace.profile.pen_mode = PenMode::Laser;
+        app.workspace.profile.laser_power = 450;
+        app.workspace.profile.limits = MachineLimits {
+            width: 100.0,
+            height: 100.0,
+            max_laser_power: 500,
+            ..Default::default()
+        };
+
+        let job = Toolpath {
+            actions: vec![
+                Action::PenUp,
+                Action::Rapid {
+                    to: Point::new(10.0, 0.0),
+                },
+                Action::PenDown,
+                Action::Linear {
+                    to: Point::new(20.0, 0.0),
+                    feed: 1500,
+                },
+            ],
+        };
+        // take_session 取出前同步档案到方言；直接执行后归还应保留用户编辑
+        let mut session = app.take_session().unwrap();
+        assert_eq!(session.profile().pen_mode, PenMode::Laser);
+        assert_eq!(session.profile().laser_power, 450);
+        let outcome = session.execute(DeviceCommand::SendJob(job)).await.unwrap();
+        assert_eq!(outcome, DeviceResult::Job(JobOutcome::Completed));
+        app.restore_session(session);
+        assert_eq!(app.workspace.profile.pen_mode, PenMode::Laser);
+        assert_eq!(app.workspace.profile.laser_power, 450);
+        assert_eq!(app.workspace.profile.limits.max_laser_power, 500);
+
+        let mut sent = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let MachineEvent::CommandSent(line) = event {
+                sent.push(line);
+            }
+        }
+        assert!(
+            sent.iter().any(|line| line == "M3S450"),
+            "连接后编辑的功率应进入下发指令: {sent:?}"
+        );
+    }
+
+    #[test]
+    fn validate_current_job_uses_artwork_before_export() {
+        let mut app = app();
+        assert!(app.validate_current_job().is_none());
+        app.process_text("中文", &text_params()).unwrap();
+        assert!(app.toolpath.is_none());
+        let validation = app.validate_current_job().expect("有排版结果即可预检");
+        assert_eq!(validation.stats.strokes, 2);
+        assert!(!validation.is_blocking(), "{:?}", validation.issues);
+
+        // 限制到 1×1 mm 后同一作业应判越界
+        app.workspace.profile.limits = MachineLimits {
+            width: 1.0,
+            height: 1.0,
+            ..Default::default()
+        };
+        let validation = app.validate_current_job().unwrap();
+        assert!(validation.is_blocking());
+        assert!(!validation.within_bounds);
     }
 }

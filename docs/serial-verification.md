@@ -98,3 +98,25 @@ RX G21 / G90 / …     → TX ok   （逐条运动指令）
 1. Windows：`cargo build -p wm-cli --features serial`，`wm send job.gcode --port COM7 --firmware grbl --baud 115200`。
 2. 先用 `wm sim` 核对命令文本，再短程序试写，确认笔起落与坐标方向。
 3. 逐固件核对 `default.properties` 的 `pen_up_pos/pen_down_pos/servo_speed` 与机械行程。
+
+## GUI 串口连接与固件自动识别（2026-12-21，P2）
+
+`wm-gui`（默认启用 `serial` feature）机器面板的「串口设备」模式复用同一条 `SerialTransport`
+路径，流程为：`ConnectTarget::Serial { port, baud, firmware }` → `wm-app::device::prepare_connect`
+（打开串口；打开失败映射为「打开串口 COMx 失败: …」并恢复界面）→ `ConnectRequest::connect`
+（后台任务内握手）→ 成功后 `DeviceSession` 归还 `AppService`，并把实际 `name / port / baud / firmware`
+回写 `workspace.profile`。
+
+固件选择「自动识别」时（`firmware: None`）按以下顺序探测，仍失败则提示「无法自动识别固件，请手动选择固件类型」：
+
+1. 写 `0x18` 软复位，最多读 4 行 / 每行 600ms，匹配 `Grbl`、`EBB`、`K_AT`、`FIRMWARE_NAME`/`echo:Marlin` 横幅；
+2. 写 `V` 读 EBB 版本行（同样按真实横幅判定类型，延迟到达的 Grbl 横幅不会被误判成 EBB）；
+3. 写 `M115` 找 `FIRMWARE_NAME:` 并在 `ok` 处结束（KAT 与 Marlin 同方言，自动识别归为 Marlin；需要 KAT 专有行为时在界面手动选择）。
+
+识别成功后按实际固件重建默认档案（如 EBB 的 `pen_up_pos/pen_down_pos = 12000/18000`），同时保留端口、
+波特率、用户速度/延时与安全限位（`MachineLimits`）设置。
+
+**验证状态**：`wm-app::device` 单测覆盖了延迟 Grbl 横幅不被误判为 EBB、自动识别后按新固件重建档案
+并保留限位/端口/速率；`wm-app` 单测覆盖不存在端口的报错文案（`打开串口`）；GUI 面板逻辑经编译与
+`cargo clippy -D warnings` 验证。**GUI 串口面板与自动识别尚未在真实硬件或 com0com 假硬件上做界面级
+点击冒烟**，实机复测时按上面流程接 `COMx` 逐固件确认一次即可。

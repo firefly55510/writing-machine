@@ -16,7 +16,7 @@ use wm_machine::event::{EventSink, JobOutcome};
 use wm_machine::testing::MockTransport;
 use wm_machine::{FirmwareDriver, FirmwareInfo, MachineError, Transport};
 
-use crate::AppService;
+use crate::{AppService, Workspace};
 
 /// 连接目标。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +112,42 @@ pub struct ConnectRequest {
 }
 
 impl ConnectRequest {
+    /// 在后台准备连接：按目标创建工作传输、套用档案（打开串口等阻塞 I/O 不占用 UI 线程）。
+    pub fn prepare(target: ConnectTarget, workspace: &Workspace) -> Result<Self> {
+        let (transport, firmware_hint, profile): (
+            Box<dyn Transport>,
+            Option<Firmware>,
+            MachineProfile,
+        ) = match target {
+            ConnectTarget::Simulator { firmware } => {
+                let mut profile = simulator_profile(workspace, firmware);
+                profile.name = format!("{} 仿真器", firmware.as_str());
+                profile.port = None;
+                (mock_transport(firmware), Some(firmware), profile)
+            }
+            ConnectTarget::Serial {
+                port,
+                baud,
+                firmware,
+            } => {
+                let transport = open_serial_transport(&port, baud)?;
+                let placeholder = firmware.unwrap_or(workspace.profile.firmware);
+                let mut profile = simulator_profile(workspace, placeholder);
+                profile.name = serial_profile_name(placeholder, &port);
+                profile.port = Some(port);
+                profile.baud = baud;
+                (transport, firmware, profile)
+            }
+        };
+        Ok(Self {
+            transport,
+            profile,
+            firmware_hint,
+            start_gcode: workspace.settings.start_gcode.clone(),
+            end_gcode: workspace.settings.end_gcode.clone(),
+        })
+    }
+
     /// 建立会话（异步握手）。失败时传输被丢弃，调用方保持未连接状态。
     pub async fn connect(mut self, sink: EventSink) -> Result<(DeviceSession, FirmwareInfo)> {
         let detected = self.firmware_hint.is_none();
@@ -141,15 +177,38 @@ impl ConnectRequest {
     }
 }
 
-/// 用实际固件重建机器档案的固件默认值，同时保留端口/速率与用户速度、延时设置。
+fn serial_profile_name(firmware: Firmware, port: &str) -> String {
+    format!("{} @ {port}", firmware.as_str())
+}
+
+/// 用实际固件重建机器档案的固件默认值。
+///
+/// 仅在固件变化时重设固件相关默认项（如 EBB 的笔位），保留用户在机器面板编辑的
+/// 笔控方式、激光功率、安全限位与其它用户配置。
 fn profile_for_firmware(current: &MachineProfile, firmware: Firmware) -> MachineProfile {
-    let mut profile = MachineProfile::for_firmware(firmware);
-    profile.feed_rate = current.feed_rate;
-    profile.jog_speed = current.jog_speed;
-    profile.tool_on_delay = current.tool_on_delay;
-    profile.tool_off_delay = current.tool_off_delay;
-    profile.port = current.port.clone();
-    profile.baud = current.baud;
+    if current.firmware == firmware {
+        return current.clone();
+    }
+    let defaults = MachineProfile::for_firmware(firmware);
+    let mut profile = current.clone();
+    profile.firmware = firmware;
+    profile.pen_up_pos = defaults.pen_up_pos;
+    profile.pen_down_pos = defaults.pen_down_pos;
+    profile.name = match &current.port {
+        Some(port) => serial_profile_name(firmware, port),
+        None => current.name.clone(),
+    };
+    profile
+}
+
+/// 按固件与工作区设置组装连接档案：保留用户档案字段，仅更新速度/延时等会话设置。
+fn simulator_profile(workspace: &Workspace, firmware: Firmware) -> MachineProfile {
+    let mut profile = profile_for_firmware(&workspace.profile, firmware);
+    profile.feed_rate = workspace.settings.feed_rate;
+    profile.jog_speed = workspace.settings.jog_speed;
+    profile.tool_on_delay = workspace.settings.tool_on_delay;
+    profile.tool_off_delay = workspace.settings.tool_off_delay;
+    profile.limits = workspace.profile.limits;
     profile
 }
 
@@ -163,6 +222,12 @@ impl DeviceSession {
     /// 本次连接实际使用的机器档案（含自动识别出的固件）。
     pub fn profile(&self) -> &MachineProfile {
         &self.profile
+    }
+
+    /// 用最新档案与起止脚本更新会话方言配置（连接期间修改机器档案后同步生效）。
+    pub fn apply_config(&mut self, config: DialectConfig) {
+        self.profile = config.profile.clone();
+        self.driver.update_config(config);
     }
 
     /// 执行一条设备操作。命令按调用顺序串行执行（调用方保证同一会话同一时刻只有一个持有者）。
@@ -219,48 +284,22 @@ impl AppService {
 
     /// 同步准备连接：创建传输（仿真器或打开串口）并把套用后的档案写入工作区。
     ///
-    /// 串口握手与固件识别在 [`ConnectRequest::connect`] 中异步完成，可在后台任务调用。
+    /// 串口握手与固件识别在 [`ConnectRequest::connect`] 中异步完成；界面层请用
+    /// [`ConnectRequest::prepare`] 在后台任务中准备，避免打开串口阻塞 UI 线程。
     pub fn prepare_connect(&mut self, target: ConnectTarget) -> Result<ConnectRequest> {
-        let (transport, firmware_hint, profile): (
-            Box<dyn Transport>,
-            Option<Firmware>,
-            MachineProfile,
-        ) = match target {
-            ConnectTarget::Simulator { firmware } => {
-                let profile = self.simulator_profile(firmware);
-                (mock_transport(firmware), Some(firmware), profile)
-            }
-            ConnectTarget::Serial {
-                port,
-                baud,
-                firmware,
-            } => {
-                let transport = open_serial_transport(&port, baud)?;
-                let placeholder = firmware.unwrap_or(self.workspace.profile.firmware);
-                let mut profile = self.simulator_profile(placeholder);
-                profile.port = Some(port);
-                profile.baud = baud;
-                (transport, firmware, profile)
-            }
-        };
-        self.workspace.profile = profile.clone();
-        Ok(ConnectRequest {
-            transport,
-            profile,
-            firmware_hint,
-            start_gcode: self.workspace.settings.start_gcode.clone(),
-            end_gcode: self.workspace.settings.end_gcode.clone(),
-        })
+        let request = ConnectRequest::prepare(target, &self.workspace)?;
+        self.workspace.profile = request.profile.clone();
+        Ok(request)
     }
 
     /// 一步完成连接（CLI / 测试使用）。界面层需要后台连接时请用
-    /// [`Self::prepare_connect`] + [`ConnectRequest::connect`]。
+    /// [`ConnectRequest::prepare`] + [`ConnectRequest::connect`]。
     pub async fn connect_target(
         &mut self,
         target: ConnectTarget,
         sink: EventSink,
     ) -> Result<FirmwareInfo> {
-        let request = self.prepare_connect(target)?;
+        let request = ConnectRequest::prepare(target, &self.workspace)?;
         match request.connect(sink).await {
             Ok((session, info)) => {
                 self.workspace.profile = session.profile().clone();
@@ -274,16 +313,6 @@ impl AppService {
                 Err(e)
             }
         }
-    }
-
-    /// 按固件与当前用户设置组装仿真器档案。
-    fn simulator_profile(&self, firmware: Firmware) -> MachineProfile {
-        let mut profile = MachineProfile::for_firmware(firmware);
-        profile.feed_rate = self.workspace.settings.feed_rate;
-        profile.jog_speed = self.workspace.settings.jog_speed;
-        profile.tool_on_delay = self.workspace.settings.tool_on_delay;
-        profile.tool_off_delay = self.workspace.settings.tool_off_delay;
-        profile
     }
 }
 
@@ -375,6 +404,7 @@ async fn detect_firmware(transport: &mut dyn Transport) -> Result<Firmware> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wm_core::PenMode;
     use wm_machine::testing::DeviceSim;
 
     #[test]
@@ -386,6 +416,11 @@ mod tests {
         placeholder.tool_off_delay = 0.3;
         placeholder.port = Some("COM7".into());
         placeholder.baud = 115_200;
+        placeholder.pen_mode = PenMode::ServoBachin;
+        placeholder.laser_power = 777;
+        placeholder.limits.width = 200.0;
+        placeholder.limits.height = 150.0;
+        placeholder.limits.max_feed_rate = 2000;
         assert_eq!(placeholder.pen_up_pos, 50);
         assert_eq!(placeholder.pen_down_pos, 0);
 
@@ -399,6 +434,35 @@ mod tests {
         assert_eq!(detected.tool_off_delay, 0.3);
         assert_eq!(detected.port.as_deref(), Some("COM7"));
         assert_eq!(detected.baud, 115_200);
+        assert_eq!(detected.name, "ebb @ COM7");
+        // 用户配置的笔控/功率与安全限制在固件切换后保留
+        assert_eq!(detected.pen_mode, PenMode::ServoBachin);
+        assert_eq!(detected.laser_power, 777);
+        assert_eq!(detected.limits, placeholder.limits);
+    }
+
+    #[test]
+    fn prepare_connect_preserves_user_profile_edits() {
+        let mut workspace = Workspace::default();
+        workspace.settings.feed_rate = 1800;
+        workspace.profile.pen_mode = PenMode::Laser;
+        workspace.profile.laser_power = 420;
+        workspace.profile.limits.max_laser_power = 500;
+        workspace.profile.transform.invert_x = true;
+
+        let request = ConnectRequest::prepare(
+            ConnectTarget::Simulator {
+                firmware: Firmware::Grbl,
+            },
+            &workspace,
+        )
+        .unwrap();
+        assert_eq!(request.profile.pen_mode, PenMode::Laser);
+        assert_eq!(request.profile.laser_power, 420);
+        assert_eq!(request.profile.limits.max_laser_power, 500);
+        assert!(request.profile.transform.invert_x);
+        assert_eq!(request.profile.feed_rate, 1800);
+        assert!(request.profile.port.is_none());
     }
 
     /// 复位后无横幅，但对 `V` 延迟回 Grbl 横幅的模拟设备。

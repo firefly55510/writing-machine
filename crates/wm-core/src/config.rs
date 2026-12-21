@@ -141,6 +141,43 @@ impl CoordTransform {
     }
 }
 
+/// 机器物理限制：用于下发前的安全预检（越界、超速、超功率拦截）。
+///
+/// 数值为 `0` / `<= 0` 表示未配置对应限制，此时预检只告警不拦截。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MachineLimits {
+    /// 工作区域宽度（mm）。
+    pub width: f64,
+    /// 工作区域高度（mm）。
+    pub height: f64,
+    /// 最大允许走线速度（mm/min）。
+    pub max_feed_rate: u32,
+    /// 最大允许点动/空移速度（mm/min）。
+    pub max_jog_speed: u32,
+    /// 最大允许激光功率（S 值）。
+    pub max_laser_power: i32,
+}
+
+impl Default for MachineLimits {
+    fn default() -> Self {
+        Self {
+            width: 0.0,
+            height: 0.0,
+            max_feed_rate: 0,
+            max_jog_speed: 0,
+            max_laser_power: 0,
+        }
+    }
+}
+
+impl MachineLimits {
+    /// 是否已配置可用于越界检查的工作区域。
+    pub fn has_area(&self) -> bool {
+        self.width.is_finite() && self.height.is_finite() && self.width > 0.0 && self.height > 0.0
+    }
+}
+
 /// 单台机器的配置（替代原 `MachineData` + 各固件 `*Settings` 的公共部分）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -174,6 +211,8 @@ pub struct MachineProfile {
     pub tool_on_delay: f64,
     pub tool_off_delay: f64,
     pub transform: CoordTransform,
+    /// 安全预检用的机器物理限制（旧配置文件缺省时回落为全部未配置）。
+    pub limits: MachineLimits,
 }
 
 impl Default for MachineProfile {
@@ -201,6 +240,7 @@ impl Default for MachineProfile {
             tool_on_delay: 0.2,
             tool_off_delay: 0.2,
             transform: CoordTransform::default(),
+            limits: MachineLimits::default(),
         }
     }
 }

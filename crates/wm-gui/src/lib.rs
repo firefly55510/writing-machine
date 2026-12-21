@@ -17,10 +17,11 @@ use std::sync::Arc;
 use eframe::egui;
 use tabs::{Job, Tab, TabState};
 use wm_app::{
-    AppService, ConnectTarget, Defaults, DeviceCommand, DeviceOutcome, DeviceResult, DeviceSession,
-    JobOutcome, MachineEvent, PreviewWorker, ProcessJob, SessionState, WorkerOutcome,
+    list_serial_ports, AppService, ConnectRequest, ConnectTarget, Defaults, DeviceCommand,
+    DeviceOutcome, DeviceResult, DeviceSession, JobOutcome, JobValidation, MachineEvent,
+    PreviewWorker, ProcessJob, SessionState, Toolpath, WorkerOutcome, Workspace,
 };
-use wm_core::Firmware;
+use wm_core::{CoordTransform, Firmware, PenMode};
 
 const PREVIEW_W: u32 = 640;
 const PREVIEW_H: u32 = 840;
@@ -36,6 +37,64 @@ const OK: egui::Color32 = egui::Color32::from_rgb(94, 211, 160);
 
 /// 后台设备任务的返回值：会话（若仍持有）与结局。
 type DeviceTask = (Option<DeviceSession>, Result<DeviceOutcome, String>);
+
+/// 机器面板的连接方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectMode {
+    Simulator,
+    Serial,
+}
+
+/// 串口常用波特率。
+const COMMON_BAUDS: [u32; 5] = [115_200, 250_000, 9_600, 57_600, 230_400];
+
+const WARN: egui::Color32 = egui::Color32::from_rgb(240, 190, 90);
+
+fn firmware_label(fw: Firmware) -> &'static str {
+    match fw {
+        Firmware::Grbl => "Grbl",
+        Firmware::Marlin => "Marlin",
+        Firmware::Ebb => "EBB",
+        Firmware::Kat => "KAT",
+    }
+}
+
+fn firmware_choices() -> [(Firmware, &'static str); 4] {
+    [
+        (Firmware::Grbl, "Grbl"),
+        (Firmware::Marlin, "Marlin"),
+        (Firmware::Ebb, "EBB"),
+        (Firmware::Kat, "KAT"),
+    ]
+}
+
+fn pen_mode_label(mode: PenMode) -> &'static str {
+    match mode {
+        PenMode::Servo => "舵机",
+        PenMode::ServoBachin => "舵机(霸琴)",
+        PenMode::Stepper => "步进(Z 轴)",
+        PenMode::Extruder => "挤出机",
+        PenMode::Laser => "激光",
+        PenMode::Fan => "风扇",
+    }
+}
+
+fn format_duration(secs: f64) -> String {
+    if !secs.is_finite() || secs <= 0.0 {
+        return "0 秒".into();
+    }
+    let total = secs.round() as u64;
+    if total >= 60 {
+        format!("{} 分 {:02} 秒", total / 60, total % 60)
+    } else {
+        format!("{secs:.1} 秒")
+    }
+}
+
+/// 传输层 I/O 失败（通常意味着串口被拔出或设备掉线）。
+fn is_io_failure(message: &str) -> bool {
+    message.contains("传输错误")
+}
 
 /// 启动桌面应用。
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -148,6 +207,31 @@ struct WmApp {
     device_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// G-code 生成完成后是否自动下发（「下发作业」时尚未生成动作序列）。
     pending_send: bool,
+    /// 等待导出后自动下发的请求是否已确认过预检告警。
+    pending_send_ack: bool,
+    /// 连接方式与串口参数。
+    connect_mode: ConnectMode,
+    serial_ports: Vec<String>,
+    serial_port: String,
+    serial_port_error: Option<String>,
+    /// 后台串口枚举任务（避免在 UI 线程做系统串口 I/O）。
+    serial_ports_rx:
+        Option<tokio::sync::oneshot::Receiver<std::result::Result<Vec<String>, String>>>,
+    serial_baud: u32,
+    serial_firmware: Option<Firmware>,
+    /// 当前后台设备任务的中文描述（连接中 / 断开中 / 下发中…），空闲为 None。
+    device_activity: Option<&'static str>,
+    /// 已连接设备的固件横幅（固件 + 版本）。
+    device_banner: Option<String>,
+    /// 当前作业的安全预检结果（缓存，随工作区/结果变化刷新）。
+    validation: Option<JobValidation>,
+    validation_dirty: bool,
+    validation_workspace: Workspace,
+    /// 预检缓存：无 toolpath 时复用按 artwork 规划的动作序列，避免拖动限位时每帧重规划。
+    validation_plan: Option<Toolpath>,
+    validation_plan_key: Option<(u64, u32, CoordTransform)>,
+    /// 是否正在显示「预检警告」确认框。
+    confirm_send: bool,
 
     /// 后台排版 / 渲染 / 导出 worker。
     worker: PreviewWorker,
@@ -245,6 +329,19 @@ impl WmApp {
             .build()
             .expect("创建 tokio 运行时失败");
         let worker = PreviewWorker::new(rt.handle().clone());
+        let initial_workspace = app.workspace.clone();
+        let (ports_tx, ports_rx) = tokio::sync::oneshot::channel();
+        rt.spawn_blocking(move || {
+            let _ = ports_tx.send(list_serial_ports().map_err(|e| e.to_string()));
+        });
+        let serial_port = app
+            .workspace
+            .profile
+            .port
+            .clone()
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_default();
+        let serial_baud = app.workspace.profile.baud;
 
         let mut me = Self {
             app,
@@ -254,6 +351,22 @@ impl WmApp {
             device_rx: None,
             device_cancel: None,
             pending_send: false,
+            pending_send_ack: false,
+            connect_mode: ConnectMode::Simulator,
+            serial_ports: Vec::new(),
+            serial_port,
+            serial_port_error: None,
+            serial_ports_rx: Some(ports_rx),
+            serial_baud,
+            serial_firmware: None,
+            device_activity: None,
+            device_banner: None,
+            validation: None,
+            validation_dirty: true,
+            validation_workspace: initial_workspace,
+            validation_plan: None,
+            validation_plan_key: None,
+            confirm_send: false,
             worker,
             preview_gen: 0,
             preview_pending: false,
@@ -311,13 +424,86 @@ impl WmApp {
     /// 使旧的 Toolpath / 导出请求失效：提交新预览或缺少输入时调用。
     fn invalidate_outputs(&mut self) {
         self.pending_send = false;
+        self.pending_send_ack = false;
         self.gcode_export_id = None;
         self.png_export_id = None;
+        self.validation_dirty = true;
         self.app.invalidate_toolpath();
+    }
+
+    fn apply_serial_ports(&mut self, ports: Vec<String>) {
+        if self.serial_port.is_empty() || !ports.contains(&self.serial_port) {
+            self.serial_port = ports.first().cloned().unwrap_or_default();
+        }
+        self.serial_ports = ports;
+        self.serial_port_error = None;
+    }
+
+    /// 在后台重新枚举系统串口（「刷新」按钮 / 启动时调用）。
+    fn refresh_serial_ports(&mut self) {
+        if self.serial_ports_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.serial_ports_rx = Some(rx);
+        self.rt.spawn_blocking(move || {
+            let _ = tx.send(list_serial_ports().map_err(|e| e.to_string()));
+        });
+    }
+
+    fn poll_serial_ports(&mut self) {
+        let Some(rx) = self.serial_ports_rx.as_mut() else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => return,
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                Err("串口枚举任务异常结束".to_string())
+            }
+        };
+        self.serial_ports_rx = None;
+        match result {
+            Ok(ports) => self.apply_serial_ports(ports),
+            Err(e) => {
+                self.serial_ports.clear();
+                self.serial_port_error = Some(e);
+            }
+        }
+    }
+
+    /// 重新计算当前作业的安全预检结果（工作区或排版结果变化时调用）。
+    fn refresh_validation(&mut self) {
+        let validation = if self.app.toolpath.is_some() {
+            self.app.validate_current_job()
+        } else if self.artwork.is_some() {
+            let key = (
+                self.artwork_gen,
+                self.app.workspace.settings.feed_rate,
+                self.app.workspace.profile.transform,
+            );
+            if self.validation_plan_key != Some(key) {
+                self.validation_plan = self
+                    .app
+                    .artwork
+                    .as_ref()
+                    .map(|artwork| self.app.plan_artwork(artwork));
+                self.validation_plan_key = Some(key);
+            }
+            self.validation_plan
+                .as_ref()
+                .map(|toolpath| self.app.validate_toolpath(toolpath))
+        } else {
+            None
+        };
+        self.validation = validation;
+        self.validation_workspace = self.app.workspace.clone();
+        self.validation_dirty = false;
     }
 
     /// 提交后台预览：UI 线程只组装快照并记下 generation，不阻塞。
     fn refresh_preview(&mut self) {
+        self.validation_dirty = true;
         let job = match self.current_job() {
             Ok(job) => job,
             Err(msg) => {
@@ -371,6 +557,7 @@ impl WmApp {
             Ok(job) => job,
             Err(msg) => {
                 self.pending_send = false;
+                self.pending_send_ack = false;
                 self.app.invalidate_toolpath();
                 self.status = msg.to_string();
                 return;
@@ -431,26 +618,57 @@ impl WmApp {
         if self.device_busy() {
             return;
         }
-        let request = match self.app.prepare_connect(target) {
-            Ok(r) => r,
-            Err(e) => {
-                self.status = format!("连接失败：{e}");
-                return;
-            }
-        };
+        // 丢弃可能残留的失效会话，避免旧串口句柄继续占用端口
+        if !self.connected {
+            let _ = self.app.take_session();
+        }
+        let workspace = self.app.workspace.clone();
         let (events_tx, events_rx) = wm_app::event_channel();
         self.rx = Some(events_rx);
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.device_rx = Some(rx);
         self.device_cancel = None;
+        self.device_activity = Some("连接中");
+        self.device_banner = None;
         self.status = "连接中…".into();
         self.rt.spawn(async move {
-            let payload: DeviceTask = match request.connect(events_tx).await {
-                Ok((session, info)) => (Some(session), Ok(DeviceOutcome::Connected(info))),
-                Err(e) => (None, Err(e.to_string())),
+            // 打开串口、创建传输等可能阻塞的准备工作放到阻塞线程池
+            let prepared =
+                tokio::task::spawn_blocking(move || ConnectRequest::prepare(target, &workspace))
+                    .await;
+            let payload: DeviceTask = match prepared {
+                Ok(Ok(request)) => match request.connect(events_tx).await {
+                    Ok((session, info)) => (Some(session), Ok(DeviceOutcome::Connected(info))),
+                    Err(e) => (None, Err(e.to_string())),
+                },
+                Ok(Err(e)) => (None, Err(e.to_string())),
+                Err(e) => (None, Err(format!("连接准备任务失败：{e}"))),
             };
             let _ = tx.send(payload);
         });
+    }
+
+    /// 「连接」按钮入口：按当前连接方式组装目标并发起后台连接。
+    fn request_connect(&mut self) {
+        let target = match self.connect_mode {
+            ConnectMode::Simulator => ConnectTarget::Simulator {
+                firmware: self.firmware,
+            },
+            ConnectMode::Serial => {
+                let port = self.serial_port.trim().to_string();
+                if port.is_empty() {
+                    self.status =
+                        "请选择串口（可点击「刷新」重新枚举，或检查串口驱动/权限）".into();
+                    return;
+                }
+                ConnectTarget::Serial {
+                    port,
+                    baud: self.serial_baud.max(1),
+                    firmware: self.serial_firmware,
+                }
+            }
+        };
+        self.spawn_connect(target);
     }
 
     fn disconnect(&mut self) {
@@ -458,14 +676,17 @@ impl WmApp {
             return;
         }
         self.pending_send = false;
+        self.pending_send_ack = false;
         let Some(session) = self.app.take_session() else {
             self.connected = false;
+            self.device_banner = None;
             self.status = "已断开".into();
             return;
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.device_rx = Some(rx);
         self.device_cancel = None;
+        self.device_activity = Some("断开中");
         self.rt.spawn(async move {
             let payload: DeviceTask = match session.disconnect().await {
                 Ok(()) => (None, Ok(DeviceOutcome::Disconnected)),
@@ -487,6 +708,13 @@ impl WmApp {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.device_rx = Some(rx);
         self.device_cancel = Some(session.cancel_flag());
+        self.device_activity = Some(match &command {
+            DeviceCommand::Jog { .. } => "点动中",
+            DeviceCommand::Home => "回零中",
+            DeviceCommand::ApplySettings => "写入设置中",
+            DeviceCommand::SendRaw(_) => "发送命令中",
+            DeviceCommand::SendJob(_) => "下发中",
+        });
         if matches!(&command, DeviceCommand::SendJob(_)) {
             self.app.state = SessionState::Sending;
             self.status = "下发中…".into();
@@ -501,16 +729,39 @@ impl WmApp {
         });
     }
 
-    /// 下发作业：已有动作序列则直接后台下发；否则先生成 G-code 再自动下发。
-    fn send_job(&mut self) {
+    /// 「下发作业」按钮入口：预检有阻塞错误则拒绝；仅有告警时先弹确认框。
+    fn request_send_job(&mut self) {
+        self.try_send_job(false);
+    }
+
+    /// 统一下发入口。`allow_warnings == true` 表示用户已确认预检告警。
+    fn try_send_job(&mut self, allow_warnings: bool) {
         if self.device_busy() {
             return;
         }
+        if self.validation_dirty || self.validation_workspace != self.app.workspace {
+            self.refresh_validation();
+        }
+        if let Some(v) = &self.validation {
+            if v.is_blocking() {
+                self.status = format!("预检未通过：{}", v.blocking_summary());
+                self.pending_send = false;
+                self.pending_send_ack = false;
+                return;
+            }
+            if !allow_warnings && v.warnings().next().is_some() {
+                self.confirm_send = true;
+                return;
+            }
+        }
         let Some(job) = self.app.toolpath.clone() else {
             self.pending_send = true;
+            self.pending_send_ack = allow_warnings;
             self.start_export_gcode();
             return;
         };
+        self.pending_send = false;
+        self.pending_send_ack = false;
         self.spawn_device_command(DeviceCommand::SendJob(job));
     }
 
@@ -521,10 +772,14 @@ impl WmApp {
         }
         if !self.connected {
             self.pending_send = false;
+            self.pending_send_ack = false;
             return;
         }
+        let ack = self.pending_send_ack;
         self.pending_send = false;
-        self.send_job();
+        self.pending_send_ack = false;
+        // 重新走统一预检入口：未确认的告警会再次弹出确认框
+        self.try_send_job(ack);
     }
 
     fn poll_device(&mut self) {
@@ -542,18 +797,45 @@ impl WmApp {
             Ok(Some((session, outcome))) => {
                 self.device_rx = None;
                 self.device_cancel = None;
+                self.device_activity = None;
+                // 连接成功时把会话（含自动识别出的固件与重建档案）同步回工作区；
+                // 普通命令结束只归还会话，不覆盖用户期间编辑的机器档案。
+                let connected_profile = match &outcome {
+                    Ok(DeviceOutcome::Connected(_)) => {
+                        session.as_ref().map(|session| session.profile().clone())
+                    }
+                    _ => None,
+                };
                 if let Some(session) = session {
                     self.app.restore_session(session);
+                }
+                if let Some(mut profile) = connected_profile {
+                    // 保留连接握手期间用户在机器面板编辑的字段（笔控/功率/安全限位）
+                    profile.pen_mode = self.app.workspace.profile.pen_mode;
+                    profile.laser_power = self.app.workspace.profile.laser_power;
+                    profile.limits = self.app.workspace.profile.limits;
+                    self.app.workspace.profile = profile;
+                    self.validation_dirty = true;
                 }
                 match outcome {
                     Ok(DeviceOutcome::Connected(info)) => {
                         self.connected = true;
                         self.firmware = info.firmware;
-                        self.status =
-                            format!("已连接：{} 版本 {:?}", info.firmware.as_str(), info.version);
+                        let banner = format!(
+                            "{} {}",
+                            info.firmware.as_str(),
+                            info.version.as_deref().unwrap_or("(未知版本)")
+                        );
+                        self.device_banner = Some(banner.clone());
+                        self.status = format!("已连接：{banner}");
+                        if let Some(port) = &self.app.workspace.profile.port {
+                            self.serial_port = port.clone();
+                        }
+                        self.serial_baud = self.app.workspace.profile.baud;
                     }
                     Ok(DeviceOutcome::Disconnected) => {
                         self.connected = false;
+                        self.device_banner = None;
                         self.rx = None;
                         self.app.state = SessionState::Idle;
                         self.status = "已断开".into();
@@ -573,10 +855,22 @@ impl WmApp {
                         self.app.state = SessionState::Failed;
                         self.app.last_error = Some(e.clone());
                         if self.app.is_connected() {
-                            self.status = format!("设备操作失败：{e}");
+                            if is_io_failure(&e) {
+                                // 传输层 I/O 失败多半是串口热拔出/掉线：释放失效会话/事件通道并降级为未连接
+                                self.connected = false;
+                                self.device_banner = None;
+                                self.rx = None;
+                                let _ = self.app.take_session();
+                                self.app.state = SessionState::Idle;
+                                self.status = format!("设备连接中断：{e}");
+                                self.push_log(format!("[断开] {e}"));
+                            } else {
+                                self.status = format!("设备操作失败：{e}");
+                            }
                         } else if self.connected {
                             // 断开任务失败：会话已释放，但向用户说明关闭错误
                             self.connected = false;
+                            self.device_banner = None;
                             self.rx = None;
                             self.status = format!("断开失败：{e}");
                         } else {
@@ -592,7 +886,9 @@ impl WmApp {
                 // 后台任务异常退出（会话已丢失）
                 self.device_rx = None;
                 self.device_cancel = None;
+                self.device_activity = None;
                 self.connected = false;
+                self.device_banner = None;
                 self.app.state = SessionState::Failed;
                 self.status = "设备任务异常结束".into();
                 self.flush_pending_send();
@@ -602,7 +898,12 @@ impl WmApp {
 
     /// 取回后台排版 / 渲染 / 导出结果（每帧调用）。
     fn poll_worker(&mut self, ctx: &egui::Context) {
-        for outcome in self.worker.poll() {
+        let outcomes = self.worker.poll();
+        if outcomes.is_empty() {
+            return;
+        }
+        self.validation_dirty = true;
+        for outcome in outcomes {
             match outcome {
                 WorkerOutcome::Preview { generation, result } => {
                     if generation != self.preview_gen {
@@ -686,6 +987,7 @@ impl WmApp {
                         Err(e) => {
                             // 排版/规划失败：没有可用 Toolpath，不得下发
                             self.pending_send = false;
+                            self.pending_send_ack = false;
                             self.app.invalidate_toolpath();
                             self.app.state = SessionState::Failed;
                             self.app.last_error = Some(e.clone());
@@ -750,8 +1052,14 @@ impl WmApp {
         }
         if !closed {
             self.rx = Some(rx);
-        } else {
+        } else if self.connected && !self.device_busy() {
+            // 非显式断开/操作期间通道关闭：事件通道已失效，释放残留会话与句柄
             self.connected = false;
+            self.device_banner = None;
+            let _ = self.app.take_session();
+            self.app.state = SessionState::Idle;
+            self.status = "设备连接已断开：事件通道已关闭（串口可能被拔出）".into();
+            self.push_log("[断开] 设备事件通道已关闭".into());
         }
     }
 }
@@ -769,8 +1077,16 @@ impl eframe::App for WmApp {
         self.pump_events();
         self.poll_device();
         self.poll_worker(ctx);
+        self.poll_serial_ports();
+        if self.validation_dirty || self.validation_workspace != self.app.workspace {
+            self.refresh_validation();
+        }
         // 后台任务进行中保持刷新，及时呈现进度与完成状态
-        if self.preview_pending || self.device_busy() || self.worker.has_in_flight() {
+        if self.preview_pending
+            || self.device_busy()
+            || self.worker.has_in_flight()
+            || self.serial_ports_rx.is_some()
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         self.handle_drops(ctx);
@@ -871,26 +1187,136 @@ impl eframe::App for WmApp {
                     ui.label(egui::RichText::new("机器控制").strong().size(15.0));
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.label("固件");
-                        for (fw, label) in [
-                            (Firmware::Grbl, "Grbl"),
-                            (Firmware::Marlin, "Marlin"),
-                            (Firmware::Ebb, "EBB"),
-                            (Firmware::Kat, "KAT"),
-                        ] {
-                            ui.selectable_value(&mut self.firmware, fw, label);
-                        }
+                        ui.label("连接方式");
+                        ui.selectable_value(
+                            &mut self.connect_mode,
+                            ConnectMode::Simulator,
+                            "仿真器",
+                        );
+                        ui.selectable_value(
+                            &mut self.connect_mode,
+                            ConnectMode::Serial,
+                            "串口设备",
+                        );
                     });
+                    match self.connect_mode {
+                        ConnectMode::Simulator => {
+                            ui.horizontal(|ui| {
+                                ui.label("固件");
+                                for (fw, label) in firmware_choices() {
+                                    ui.selectable_value(&mut self.firmware, fw, label);
+                                }
+                            });
+                        }
+                        ConnectMode::Serial => {
+                            if self.connected {
+                                ui.horizontal(|ui| {
+                                    ui.label("串口");
+                                    ui.label(
+                                        egui::RichText::new(self.serial_port.as_str()).monospace(),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(format!("@ {}", self.serial_baud))
+                                            .weak(),
+                                    );
+                                });
+                            } else {
+                                ui.horizontal(|ui| {
+                                    ui.label("串口");
+                                    egui::ComboBox::from_id_salt("serial_port_combo")
+                                        .selected_text(if self.serial_port.is_empty() {
+                                            "（无可用串口）".to_string()
+                                        } else {
+                                            self.serial_port.clone()
+                                        })
+                                        .width(120.0)
+                                        .show_ui(ui, |ui| {
+                                            for port in &self.serial_ports {
+                                                ui.selectable_value(
+                                                    &mut self.serial_port,
+                                                    port.clone(),
+                                                    port,
+                                                );
+                                            }
+                                        });
+                                    if ui.small_button("刷新").clicked() {
+                                        self.refresh_serial_ports();
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("波特率");
+                                    egui::ComboBox::from_id_salt("serial_baud_combo")
+                                        .selected_text(self.serial_baud.to_string())
+                                        .width(96.0)
+                                        .show_ui(ui, |ui| {
+                                            let mut bauds = COMMON_BAUDS.to_vec();
+                                            if !bauds.contains(&self.serial_baud) {
+                                                bauds.push(self.serial_baud);
+                                            }
+                                            for baud in bauds {
+                                                ui.selectable_value(
+                                                    &mut self.serial_baud,
+                                                    baud,
+                                                    baud.to_string(),
+                                                );
+                                            }
+                                        });
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("固件");
+                                    egui::ComboBox::from_id_salt("serial_fw_combo")
+                                        .selected_text(match self.serial_firmware {
+                                            None => "自动识别",
+                                            Some(fw) => firmware_label(fw),
+                                        })
+                                        .width(110.0)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(
+                                                &mut self.serial_firmware,
+                                                None,
+                                                "自动识别",
+                                            );
+                                            for (fw, label) in firmware_choices() {
+                                                ui.selectable_value(
+                                                    &mut self.serial_firmware,
+                                                    Some(fw),
+                                                    label,
+                                                );
+                                            }
+                                        });
+                                });
+                                if let Some(err) = &self.serial_port_error {
+                                    ui.label(
+                                        egui::RichText::new(format!("串口枚举：{err}"))
+                                            .small()
+                                            .color(DANGER),
+                                    );
+                                }
+                            }
+                        }
+                    }
                     ui.horizontal(|ui| {
                         let busy = self.device_busy();
                         if !self.connected {
+                            let connecting = busy && self.device_activity == Some("连接中");
                             if ui
-                                .add_enabled(!busy, egui::Button::new("连接仿真器"))
+                                .add_enabled(
+                                    !busy,
+                                    egui::Button::new(if connecting {
+                                        "连接中…"
+                                    } else {
+                                        "连接"
+                                    }),
+                                )
                                 .clicked()
                             {
-                                self.spawn_connect(ConnectTarget::Simulator {
-                                    firmware: self.firmware,
-                                });
+                                self.request_connect();
+                            }
+                            if busy {
+                                ui.spinner();
+                                if let Some(activity) = self.device_activity {
+                                    ui.label(egui::RichText::new(activity).small().weak());
+                                }
                             }
                         } else if ui.add_enabled(!busy, egui::Button::new("断开")).clicked() {
                             self.disconnect();
@@ -905,13 +1331,34 @@ impl eframe::App for WmApp {
                                     flag.store(true, Ordering::SeqCst);
                                 }
                             }
-                        } else if ui
-                            .add_enabled(self.connected && !busy, egui::Button::new("下发作业"))
-                            .clicked()
-                        {
-                            self.send_job();
+                        } else {
+                            let blocking_msg = self.validation.as_ref().and_then(|v| {
+                                v.is_blocking()
+                                    .then(|| format!("预检未通过：{}", v.blocking_summary()))
+                            });
+                            let blocking = blocking_msg.is_some();
+                            let send = ui.add_enabled(
+                                self.connected && !busy && !blocking,
+                                egui::Button::new("下发作业"),
+                            );
+                            let send = match &blocking_msg {
+                                Some(msg) => send.on_disabled_hover_text(msg),
+                                None => send.on_disabled_hover_text("连接设备并生成预览后下发作业"),
+                            };
+                            if send.clicked() {
+                                self.request_send_job();
+                            }
                         }
                     });
+                    if self.connected {
+                        if let Some(banner) = &self.device_banner {
+                            ui.label(
+                                egui::RichText::new(format!("● 已连接 {banner}"))
+                                    .small()
+                                    .color(OK),
+                            );
+                        }
+                    }
                     ui.separator();
                     ui.horizontal(|ui| {
                         ui.label("点动步长 mm");
@@ -982,6 +1429,12 @@ impl eframe::App for WmApp {
                     {
                         self.spawn_device_command(DeviceCommand::ApplySettings);
                     }
+                    ui.separator();
+                    egui::CollapsingHeader::new("机器档案与安全限位")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            self.machine_profile_ui(ui);
+                        });
                     ui.separator();
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("命令日志").strong().size(15.0));
@@ -1167,11 +1620,188 @@ impl eframe::App for WmApp {
                             }
                         });
                 });
+            ui.add_space(6.0);
+            self.preflight_card(ui);
         });
+
+        // 预检告警确认框：存在非阻塞告警时，需要用户显式确认才会下发
+        if self.confirm_send {
+            let mut confirm = false;
+            let mut cancel = false;
+            egui::Window::new("预检警告")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    ui.label("作业预检存在以下告警（不会阻止下发），仍然要下发吗？");
+                    ui.add_space(4.0);
+                    if let Some(v) = &self.validation {
+                        for issue in v.warnings() {
+                            ui.label(format!("⚠ {}", issue.message));
+                        }
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("仍然下发").clicked() {
+                            confirm = true;
+                        }
+                        if ui.button("取消").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if confirm {
+                self.confirm_send = false;
+                self.try_send_job(true);
+            }
+            if cancel {
+                self.confirm_send = false;
+            }
+        }
     }
 }
 
 impl WmApp {
+    /// 机器档案：笔控模式、激光功率与安全限位（工作区域/速度/功率上限）。
+    fn machine_profile_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("笔控");
+            let profile = &mut self.app.workspace.profile;
+            egui::ComboBox::from_id_salt("pen_mode_combo")
+                .selected_text(pen_mode_label(profile.pen_mode))
+                .width(120.0)
+                .show_ui(ui, |ui| {
+                    for mode in [
+                        PenMode::Servo,
+                        PenMode::ServoBachin,
+                        PenMode::Stepper,
+                        PenMode::Extruder,
+                        PenMode::Laser,
+                        PenMode::Fan,
+                    ] {
+                        ui.selectable_value(&mut profile.pen_mode, mode, pen_mode_label(mode));
+                    }
+                });
+            ui.label("激光功率 S");
+            ui.add(
+                egui::DragValue::new(&mut profile.laser_power)
+                    .speed(10.0)
+                    .range(0..=100_000),
+            );
+        });
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new("安全限位（0 = 未配置/不限制；工作宽高用于越界拦截）")
+                .small()
+                .weak(),
+        );
+        let limits = &mut self.app.workspace.profile.limits;
+        egui::Grid::new("machine_limits_grid")
+            .num_columns(2)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("工作宽 mm");
+                ui.add(
+                    egui::DragValue::new(&mut limits.width)
+                        .speed(1.0)
+                        .range(0.0..=5000.0),
+                );
+                ui.end_row();
+                ui.label("工作高 mm");
+                ui.add(
+                    egui::DragValue::new(&mut limits.height)
+                        .speed(1.0)
+                        .range(0.0..=5000.0),
+                );
+                ui.end_row();
+                ui.label("最大走线速度");
+                ui.add(
+                    egui::DragValue::new(&mut limits.max_feed_rate)
+                        .speed(10.0)
+                        .range(0..=100_000),
+                );
+                ui.end_row();
+                ui.label("最大点动速度");
+                ui.add(
+                    egui::DragValue::new(&mut limits.max_jog_speed)
+                        .speed(10.0)
+                        .range(0..=100_000),
+                );
+                ui.end_row();
+                ui.label("激光最大功率");
+                ui.add(
+                    egui::DragValue::new(&mut limits.max_laser_power)
+                        .speed(10.0)
+                        .range(0..=100_000),
+                );
+                ui.end_row();
+            });
+        if !limits.has_area() {
+            ui.label(
+                egui::RichText::new("未配置工作区域：越界检查仅告警，不会拦截下发")
+                    .small()
+                    .color(WARN),
+            );
+        }
+    }
+
+    /// 中央预览下方的「作业预检」卡片：统计 + 错误/告警列表。
+    fn preflight_card(&self, ui: &mut egui::Ui) {
+        egui::Frame::group(ui.style())
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("作业预检").strong());
+                    match &self.validation {
+                        None => {
+                            ui.label(
+                                egui::RichText::new("暂无作业：调整参数并预览后自动预检")
+                                    .small()
+                                    .weak(),
+                            );
+                        }
+                        Some(v) => {
+                            let stats = v.stats;
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} 笔画 · 绘制 {:.1} mm · 空移 {:.1} mm · 预计 {}",
+                                    stats.strokes,
+                                    stats.draw_mm,
+                                    stats.travel_mm,
+                                    format_duration(stats.estimated_secs)
+                                ))
+                                .small(),
+                            );
+                            if v.is_blocking() {
+                                ui.label(egui::RichText::new("存在阻塞错误").small().color(DANGER));
+                            } else if v.warnings().next().is_some() {
+                                ui.label(egui::RichText::new("有告警").small().color(WARN));
+                            } else {
+                                ui.label(egui::RichText::new("通过").small().color(OK));
+                            }
+                        }
+                    }
+                });
+                if let Some(v) = &self.validation {
+                    for issue in v.blocking() {
+                        ui.label(
+                            egui::RichText::new(format!("✖ {}", issue.message))
+                                .small()
+                                .color(DANGER),
+                        );
+                    }
+                    for issue in v.warnings() {
+                        ui.label(
+                            egui::RichText::new(format!("⚠ {}", issue.message))
+                                .small()
+                                .color(WARN),
+                        );
+                    }
+                }
+            });
+    }
+
     fn select_font_from_combo(&mut self, ui: &mut egui::Ui) {
         let selected = self
             .app

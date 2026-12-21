@@ -171,4 +171,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&target);
     }
+
+    #[test]
+    fn machine_json_without_limits_falls_back_to_unset() {
+        // 旧版 MachineProfile JSON 没有 limits 字段 → 回落为“未配置”（只告警不拦截）
+        let old = r#"{"firmware":"grbl","baud":115200,"feed_rate":1500}"#;
+        let profile: MachineProfile = serde_json::from_str(old).unwrap();
+        assert_eq!(profile.limits, wm_core::MachineLimits::default());
+        assert!(!profile.limits.has_area());
+
+        let with_limits = r#"{"firmware":"grbl","limits":{"width":200.0,"height":150.0,"max_feed_rate":3000,"max_jog_speed":5000,"max_laser_power":800}}"#;
+        let profile: MachineProfile = serde_json::from_str(with_limits).unwrap();
+        assert_eq!(profile.limits.width, 200.0);
+        assert_eq!(profile.limits.height, 150.0);
+        assert_eq!(profile.limits.max_feed_rate, 3000);
+        assert_eq!(profile.limits.max_jog_speed, 5000);
+        assert_eq!(profile.limits.max_laser_power, 800);
+        assert!(profile.limits.has_area());
+
+        // 写回再读保持 round-trip
+        let json = serde_json::to_string(&profile).unwrap();
+        let back: MachineProfile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, profile);
+    }
 }

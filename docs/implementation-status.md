@@ -1,37 +1,37 @@
 # 实现状态（M0–M5 主线 + GUI + 串口验证）
 
-> 更新：2026-12-20。本文件记录各 crate 的真实实现进度、与 Java 原版对齐时确认的细节与差异、测试/冒烟结果和剩余缺口；
+> 更新：2026-12-21。本文件记录各 crate 的真实实现进度、与 Java 原版对齐时确认的细节与差异、测试/冒烟结果和剩余缺口；
 > 设计基线见 `architecture.md` / `protocols.md` / `module-mapping.md`，里程碑划分见 `roadmap.md`，串口验证见 `serial-verification.md`。
 
 ## 1. 总览
 
 | Crate | 状态 | 单测 | 说明 |
 | --- | --- | --- | --- |
-| `wm-core` | ✅ 完成 | 2 | 领域模型、`AppSettings` / `MachineProfile`、四方言/原点/坐标变换、`Artwork`；`TextParams` 增首行/悬挂缩进，`Align::Disperse`，Table/Grid/Edge/Thinning/Squiggle/Lines 参数对齐 Java 滑块默认位 |
+| `wm-core` | ✅ 完成 | 2 | 领域模型、`AppSettings` / `MachineProfile`、四方言/原点/坐标变换、`Artwork`；新增 `MachineLimits`（工作区域/速度/功率上限，旧 JSON 缺省回落未配置），`TextParams` 增首行/悬挂缩进，`Align::Disperse`，Table/Grid/Edge/Thinning/Squiggle/Lines 参数对齐 Java 滑块默认位 |
 | `wm-geometry` | ✅ 完成 | 9 | `BBox`、RDP 简化、`smooth`/`resample`/`split_where`/`dedup`；新增 `scanlines`（蛇形扫描线）与 `fill_polylines_evenodd` |
 | `wm-font` | ✅ 完成 | 6 | `.gfont` v1–v5（v5 TEA 解密、zip 字形）、笔位度量、`Gfont::from_glyphs` |
-| `wm-storage` | ✅ 完成 | 5 | `default.properties` 全键、`settings.json`、legacy 迁移 |
-| `wm-gcode` | ✅ 完成 | 14 | `plan` + 四方言 `Dialect` + `emit_program` + 响应解析 |
+| `wm-storage` | ✅ 完成 | 6 | `default.properties` 全键、`settings.json`、legacy 迁移；`MachineProfile` 兼容缺少 `limits` 的旧 JSON |
+| `wm-gcode` | ✅ 完成 | 31 | `plan` + 四方言 `Dialect` + `emit_program` + 响应解析；新增 `validate` 作业预检（坐标有限性/越界/速度/激光功率/固件-笔控兼容性 + 笔画/距离/耗时统计） |
 | `wm-machine` | ✅ 完成（PTY 回环验证） | 16 | `Transport`（+ `serial` feature 的 `SerialTransport`）、`DeviceDriver` 状态机、四仿真器 + `MockTransport`/`Fault`；串口经 PTY 回环验证四固件握手 |
 | `wm-layout` | ✅ 完成 | 28 | `text`（折行/对齐/缩进/分页）、`grid`（每格一字+标点定位+行尾悬挂）、`table`（DOCX/XLSX/TSV→单元格+表格线）、`template`（誊写模板 JSON）；`LayoutService` 分派全部六变体 |
 | `wm-render` | ✅ 完成 | 7 | `Viewport::fit`、`render_page_rgba/png`、`render_artwork_png`（tiny-skia） |
-| `wm-app` | ✅ 完成 | 9 | `AppService`：排版/规划/导出/渲染/连机/下发/点动/回零/写设置；新增 `process_template` |
+| `wm-app` | ✅ 完成 | 24 | `AppService`：排版/规划/导出/渲染/连机/下发/点动/回零/写设置；`device` 模块（`ConnectTarget` 仿真器/串口、固件自动识别、`DeviceSession`）、`worker` 模块（`PreviewWorker` 后台排版/分页渲染/G-code/PNG 导出）；`validate_current_job`、`send_job` 预检拦截、`send_last_job_confirmed` |
 | `wm-cli` | ✅ 完成 | — | `version/help/fonts/gcode/render/sim/send/selfcheck`；按扩展名自动分派图像/矢量/文档，`--grid/--table/--image-mode/--vector/--template` |
-| `wm-gui` | ✅ 十标签页 + 深色主题 | — | eframe/egui 0.31：10 个处理标签页、字库下拉、多页预览、文件加载/拖拽、模板编辑、机器控制/点动/彩色日志；靛蓝深色主题 |
+| `wm-gui` | ✅ 十标签页 + 深色主题 + 薄壳后台任务 | — | eframe/egui 0.31：10 个处理标签页、字库下拉、多页预览、文件加载/拖拽、模板编辑；机器面板支持「仿真器 / 串口设备」（端口刷新/波特率/固件自动识别）、点动、彩色日志；中央「作业预检」卡片与告警确认框、安全限位编辑；排版/渲染/导出/设备操作全部走 `wm-app` 后台任务 |
 | `wm-raster` | ✅ 完成（M4） | 17 | `decode`/`binary`/`box_blur`、Zhang–Suen 细化、骨架追踪、crack 边界轮廓、波浪线；`vectorize`/`vectorize_px`/`place_on_page`（image 0.25） |
 | `wm-vector` | ✅ 完成（M4） | 11 | SVG（usvg 0.45 曲线展平、96dpi→mm）、DXF（LINE/LWPOLYLINE 含凸度/POLYLINE/CIRCLE/ARC/ELLIPSE/SPLINE/INSERT）；PDF 暂返回未支持 |
 | `wm-doc` | ✅ 完成（M5） | 9 | DOCX（段落红字、表格 gridSpan/vMerge）、XLSX（红字、日期/百分比格式、合并区、行高列宽）；`extract_bytes`/`first_table_grid`/`first_sheet_grid`（zip 2 + roxmltree 0.20） |
 | `wm-cloud` | ⬜ 可选 feature `cloud`（默认关） | — | 未实现 |
 
-合计 **133** 个单元测试，`cargo test --workspace` 全绿。
+合计 **175** 个单元测试，`cargo test --workspace --all-features` 全绿。
 
 ## 2. 构建与测试
 
 ```bash
-export PATH="$HOME/.cargo/bin:$PATH"        # 本机工具链 rustc 1.100.1
+export PATH="$HOME/.cargo/bin:$PATH"        # 本机工具链 rustc 1.100.1，最低 Rust 1.82+
 cd writing-machine
-cargo test  --workspace                     # 133 passed
-cargo build --workspace                     # 产出 target/debug/wm 与 target/debug/wm-gui
+cargo test  --workspace --all-features      # 175 passed
+cargo build --workspace --all-features      # 产出 target/debug/wm 与 target/debug/wm-gui（GUI 默认启用串口）
 cargo build -p wm-cli --features serial     # 启用真实串口 `wm send`
 tools/serial_verify.sh /path/to/gcodeFonts  # 四固件 PTY 回环握手验证
 wm selfcheck --font-dir /path/to/gcodeFonts # 20 项功能自检
@@ -124,16 +124,18 @@ SVG（rect+circle 2 笔画）、DXF（4 线+圆 5 笔画）、楷体格子（48 
 - 顶部标题 + 全局动作（刷新预览/导出 G-code/导出 PNG/输出路径）+ 十标签页栏：
   文字 / 字库 / 誊写模板 / 格子 / 波浪图 / 单线字 / 边缘图 / 实心图 / SVG 矢量 / CAD 图纸。
 - 左侧：字库下拉 + 回退开关 + 当前标签页参数 + 页面设置（A4/A5/16开/32开、边距）+「应用并预览」。
-- 中央：深色画布预览，多页翻页（上一页/下一页），笔画计数。
-- 右侧：固件选择（Grbl/Marlin/EBB/KAT）、连接仿真器/下发、点动 X±/Y±/回零、写设置、彩色命令日志（发送靛蓝/应答绿/错误红）。
+- 中央：深色画布预览，多页翻页（上一页/下一页），笔画计数；预览下方「作业预检」卡片显示笔画数、绘制/空移距离、预计耗时与阻塞错误/告警列表。
+- 右侧：连接方式切换（仿真器 / 串口设备）；串口设备支持端口下拉 + 刷新、常用波特率（115200/250000/9600/57600/230400）、固件下拉（自动识别/Grbl/Marlin/EBB/KAT），连接中显示 spinner 并禁用按钮，连接后显示固件与版本；下发作业在预检有阻塞错误时禁用并提示原因，仅有告警时弹出确认框；点动 X±/Y±/回零/写入机器设置、机器档案与安全限位编辑（笔控、激光功率、工作宽高、最大走线/点动速度、激光最大功率）、彩色命令日志；串口 I/O 失败（热拔出/掉线）时提示连接中断并降级为未连接。
+- 排版/预览/分页渲染/导出/连接/点动/下发全部经 `wm-app` 的 `PreviewWorker` 与 `DeviceSession` 在后台执行，UI 线程不阻塞；过期预览结果按 generation 丢弃。
 - 图像/矢量标签页支持路径加载与文件拖拽，加载后自动刷新预览；誊写模板支持多文本框增删与缩进编辑。
 - 靛蓝深色主题（`apply_theme`），系统中文字体回退（msyh/simhei/NotoSansCJK/PingFang）。
-- 已在 vm Xvfb + 软件 GL 下截图验证：文字/格子/实心图标签页、机器连接握手日志均正常渲染。
+- 已在 vm Xvfb + 软件 GL 下截图验证：文字/格子/实心图标签页、机器连接握手日志均正常渲染（P2 串口面板/预检卡片仅通过编译与逻辑单测验证，尚未截图目检）。
 
 ## 6. 剩余工作
 
-1. 实机/实串口复测 `wm send` 与四固件握手（PTY 回环已通过，见 `serial-verification.md`）。
+1. 实机/实串口复测 `wm send` 与 GUI 串口连接（含固件自动识别）的四固件握手（PTY 回环已通过，见 `serial-verification.md`）。
 2. PDF 导入（`wm-vector`）。
 3. 誊写模板背景图渲染、GUI 缩放平移与进度条增强。
-4. 清理工作区未用依赖告警（`anyhow`、`tokio-util`、`wm-cloud`）。
-5. Windows 中文环境确认系统字体加载与真实串口枚举（COM 口）。
+4. 项目文件 `.wmp`、自动保存与恢复、原生文件对话框（P3）。
+5. 矢量交互画布与作业模拟回放（P4）。
+6. Windows 中文环境确认系统字体加载与真实串口枚举（COM 口）。
