@@ -174,6 +174,24 @@ fn find_font_dir(opts: &HashMap<String, String>) -> Option<PathBuf> {
         let p = PathBuf::from(dir);
         return if p.is_dir() { Some(p) } else { None };
     }
+    // 环境变量 WM_FONT_DIR 优先于自动探测（便于脚本/安装包指定字库位置）
+    if let Ok(dir) = std::env::var("WM_FONT_DIR") {
+        let dir = dir.trim();
+        if !dir.is_empty() {
+            let p = PathBuf::from(dir);
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+    }
+    // GUI 记住的字库目录（数据目录 font_dir.json）
+    let remembered =
+        wm_app::ProjectService::new(wm_app::ProjectService::default_data_dir()).load_font_dir();
+    if let Some(dir) = remembered {
+        if dir.is_dir() {
+            return Some(dir);
+        }
+    }
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf));

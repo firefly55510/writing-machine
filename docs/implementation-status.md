@@ -15,22 +15,22 @@
 | `wm-machine` | ✅ 完成（PTY 回环验证） | 17 | `Transport`（+ `serial` feature 的 `SerialTransport`）、`DeviceDriver` 状态机、四仿真器 + `MockTransport`/`Fault`；串口经 PTY 回环验证四固件握手 |
 | `wm-layout` | ✅ 完成 | 29 | `text`（折行/对齐/缩进/分页）、`grid`（每格一字+标点定位+行尾悬挂）、`table`（DOCX/XLSX/TSV→单元格+表格线）、`template`（誊写模板 JSON）；`LayoutService` 分派全部六变体 |
 | `wm-render` | ✅ 完成 | 7 | `Viewport::fit`、`render_page_rgba/png`、`render_artwork_png`（tiny-skia）；GUI 预览改用矢量画布后仍供 PNG 导出 |
-| `wm-app` | ✅ 完成 | 37 | `AppService`：排版/规划/导出/渲染/连机/下发/点动/回零/写设置；`device` 模块（`ConnectTarget` 仿真器/串口、固件自动识别、`DeviceSession`）、`worker` 模块（`PreviewWorker` 后台排版/G-code/PNG 导出）；`project` 模块（`TabId`、`ProjectTabState`/`Job` 迁入、`Project`、`.wmp` zip 读写 + sha256 资产校验、`ProjectService` 自动保存与最近列表）；`sim` 模块（`Simulation`/`SimSegment`/`SimKind` 作业模拟时间线）；`validate_current_job`、`send_job` 预检拦截、`send_last_job_confirmed` |
-| `wm-cli` | ✅ 完成 | — | `version/help/fonts/gcode/render/sim/send/selfcheck`；按扩展名自动分派图像/矢量/文档，`--grid/--table/--image-mode/--vector/--template` |
-| `wm-gui` | ✅ 十标签页 + 深色主题 + 薄壳后台任务 + 项目文件 + 矢量画布/模拟回放 | 3 | eframe/egui 0.31：10 个处理标签页、字库下拉、文件加载/拖拽、模板编辑；机器面板支持「仿真器 / 串口设备」（端口刷新/波特率/固件自动识别）、点动、彩色日志；中央「作业预检」卡片与告警确认框、安全限位编辑；排版/渲染/导出/设备操作全部走 `wm-app` 后台任务；项目工具栏（新建/打开/保存/另存为/最近打开，原生 `rfd` 对话框）、标题脏标记、定时与静默自动保存、启动恢复弹窗、关闭前三选一确认；`canvas` 模块（交互式矢量画布，替代 640×840 位图纹理预览）与模拟回放卡片 |
+| `wm-app` | ✅ 完成 | 39（+2 集成） | `AppService`：排版/规划/导出/渲染/连机/下发/点动/回零/写设置；`device` 模块（`ConnectTarget` 仿真器/串口、固件自动识别、`DeviceSession`）、`worker` 模块（`PreviewWorker` 后台排版/G-code/PNG 导出）；`project` 模块（`TabId`、`ProjectTabState`/`Job` 迁入、`Project`、`.wmp` zip 读写 + sha256 资产校验、`ProjectService` 自动保存/最近列表/记住字库目录 `font_dir.json`）；`sim` 模块（`Simulation`/`SimSegment`/`SimKind` 作业模拟时间线）；`validate_current_job`、`send_job` 预检拦截、`send_last_job_confirmed`；`tests/fixtures.rs` 夹具端到端回归 |
+| `wm-cli` | ✅ 完成 | — | `version/help/fonts/gcode/render/sim/send/selfcheck`；按扩展名自动分派图像/矢量/文档，`--grid/--table/--image-mode/--vector/--template`；字库目录支持 `--font-dir` 与 `WM_FONT_DIR` |
+| `wm-gui` | ✅ 十标签页 + 深色主题 + 薄壳后台任务 + 项目文件 + 矢量画布/模拟回放 + 字库引导 | 3 | eframe/egui 0.31：10 个处理标签页、字库下拉、文件加载/拖拽、模板编辑；机器面板支持「仿真器 / 串口设备」（端口刷新/波特率/固件自动识别）、点动、彩色日志；中央「作业预检」卡片与告警确认框、安全限位编辑；排版/渲染/导出/设备操作全部走 `wm-app` 后台任务；项目工具栏（新建/打开/保存/另存为/最近打开，原生 `rfd` 对话框）、标题脏标记、定时与静默自动保存、启动恢复弹窗、关闭前三选一确认；`canvas` 模块（交互式矢量画布，替代 640×840 位图纹理预览）与模拟回放卡片；启动字库引导弹窗 + 左侧「字库目录…」+ 记住路径（`WM_FONT_DIR` → `font_dir.json` → 程序/工作目录 `gcodeFonts`） |
 | `wm-raster` | ✅ 完成（M4） | 18 | `decode`/`binary`/`box_blur`、Zhang–Suen 细化、骨架追踪、crack 边界轮廓、波浪线；`vectorize`/`vectorize_px`/`place_on_page`（image 0.25） |
-| `wm-vector` | ✅ 完成（M4） | 14 | SVG（usvg 0.45 曲线展平、96dpi→mm）、DXF（LINE/LWPOLYLINE 含凸度/POLYLINE/CIRCLE/ARC/ELLIPSE/SPLINE/INSERT）；PDF 暂返回未支持 |
-| `wm-doc` | ✅ 完成（M5） | 11 | DOCX（段落红字、表格 gridSpan/vMerge）、XLSX（红字、日期/百分比格式、合并区、行高列宽）；`extract_bytes`/`first_table_grid`/`first_sheet_grid`（zip 2 + roxmltree 0.20） |
+| `wm-vector` | ✅ 完成（M4） | 14（+3 集成） | SVG（usvg 0.45 曲线展平、96dpi→mm）、DXF（LINE/LWPOLYLINE 含凸度/POLYLINE/CIRCLE/ARC/ELLIPSE/SPLINE/INSERT）；PDF 暂返回未支持；`tests/fixtures.rs` 夹具回归（sample.svg / sample.dxf） |
+| `wm-doc` | ✅ 完成（M5） | 11（+2 集成） | DOCX（段落红字、表格 gridSpan/vMerge）、XLSX（红字、日期/百分比格式、合并区、行高列宽）；`extract_bytes`/`first_table_grid`/`first_sheet_grid`（zip 2 + roxmltree 0.20）；`tests/fixtures.rs` 夹具回归（sample.docx / sample.xlsx） |
 | `wm-cloud` | ⬜ 可选 feature `cloud`（默认关） | — | 未实现 |
 
-合计 **192** 个单元测试，`cargo test --workspace --all-features` 全绿。
+合计 **205** 个测试（**194** 单元 + **11** 夹具集成：wm-vector 3、wm-doc 2、wm-gcode 4、wm-app 2；夹具位于 `tests/fixtures/`，由 `tools/gen_fixtures.py` 生成/复制），`cargo test --workspace --all-features` 全绿。
 
 ## 2. 构建与测试
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"        # 本机工具链 rustc 1.100.1，最低 Rust 1.82+
 cd writing-machine
-cargo test  --workspace --all-features      # 192 passed
+cargo test  --workspace --all-features      # 205 passed（194 单元 + 11 夹具集成）
 cargo build --workspace --all-features      # 产出 target/debug/wm 与 target/debug/wm-gui（GUI 默认启用串口）
 cargo build -p wm-cli --features serial     # 启用真实串口 `wm send`
 tools/serial_verify.sh /path/to/gcodeFonts  # 四固件 PTY 回环握手验证
@@ -131,6 +131,7 @@ SVG（rect+circle 2 笔画）、DXF（4 线+圆 5 笔画）、楷体格子（48 
 - 靛蓝深色主题（`apply_theme`），系统中文字体回退（msyh/simhei/NotoSansCJK/PingFang）。
 - 项目文件（P3）：顶栏显示项目名与未保存 `*`，提供「新建 / 打开… / 保存（Ctrl+S）/ 另存为…（Ctrl+Shift+S）/ 最近打开」，文件对话框为原生 `rfd`（仅 `wm-gui` 依赖）；标题栏同步为 `项目名 — writing-machine`；有未保存修改时新建/打开/关闭窗口统一弹出「保存 / 不保存 / 取消」三选一（关闭走 `close_requested` + `ViewportCommand::CancelClose`）。
 - 自动保存：有修改且距最后一次改动 ≥5 秒（静默）或距上次写入 ≥60 秒时写 `<数据目录>/autosave.wmp`（默认 `%APPDATA%\writing-machine`，可用 `WM_DATA_DIR` 覆盖）；正常退出（`Drop`）清除自动保存，崩溃/强杀后重启弹出「恢复未保存的工作 / 丢弃」。
+- 字库目录引导（P5）：启动未发现可用 `.gfont` 时弹出引导窗；左侧面板提供「字库目录…」按钮与无字库提示；加载成功的目录写入数据目录 `font_dir.json` 供下次启动优先使用。
 - 已在 vm Xvfb + 软件 GL 下截图验证：文字/格子/实心图标签页、机器连接握手日志均正常渲染（P2 串口面板/预检卡片、P3 项目工具栏/弹窗、P4 矢量画布与模拟回放仅通过编译、clippy 与逻辑单测验证，尚未截图目检或手动点按冒烟）。
 
 ## 5.1 项目文件 `.wmp`（P3）
@@ -149,13 +150,23 @@ SVG（rect+circle 2 笔画）、DXF（4 线+圆 5 笔画）、楷体格子（48 
 - 大文档优化：每页笔画 AABB 缓存（`artwork_gen/page` 变化时重建），按视口 AABB 裁剪；笔画数 > 2 万时限制单帧提交 25,000 笔画并提示「已按视口裁剪」，方向箭头单帧上限 3,000；缩放较小时（< 1.5 / < 0.5 px/mm）对点位密集的笔画 1/2、1/4 抽稀（始终保留末点与闭合边）。
 - 模拟回放：卡片提供「▶ 播放 / ⏸ 暂停 / ⏮ 重置」、速度 1×/4×/16×/最大（64×）、可拖动进度条与 `MM:SS.s` 时钟；「模拟叠层」在画布上叠加已完成绘制实线（绿）、当前笔尖（橙色圆点）、空移淡虚线（勾选空移时）与未绘制部分的淡灰底图；信息行显示总笔画数、绘制/空移距离、预计耗时，并按页列出「笔画数 / 长度 mm」；`MachineEvent::Progress{sent,total}` 下发进度按比例同步回放光标（可选联动）。
 - `wm-gui::canvas` 单测 3 项：`machine_to_page` 是 `apply_page` 的逆变换（4 原点 × swap/invert 全组合）、限位矩形与越界判定随轴反转正确、笔画 AABB 与点/线段拾取距离。
-- 验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --all-features -- -D warnings`、`cargo test --workspace --all-features`（192 项全绿）、`cargo build --workspace --all-features`；GUI 画布缩放/平移/回放手感尚未在窗口内手动目检。
+- 验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --all-features -- -D warnings`、`cargo test --workspace --all-features`（205 项全绿）、`cargo build --workspace --all-features`；GUI 画布缩放/平移/回放手感尚未在窗口内手动目检。
+
+## 5.3 发布准备（P5）
+
+- **字库资源引导**：`ProjectService` 新增 `load_font_dir / save_font_dir / clear_font_dir`（数据目录 `font_dir.json`，空字符串视为未记住）；`wm-gui` 启动顺序改为 `WM_FONT_DIR` → 记住的路径 → 程序目录/工作目录候选（`gcodeFonts`、`runtime/gcodeFonts` 等），仅当扫描出 ≥1 个字库才采用；无可用字库时自动弹出「字库目录引导」弹窗（说明字库不随软件分发、合法性来源、查找顺序，提供「选择 gcodeFonts 目录…」与「稍后再说」），加载失败显示可读原因；左侧面板常驻「字库目录…」按钮与当前目录名，无字库时显示提示与快捷按钮；加载成功后记住路径并刷新预览。字库扫描/解析全部在后台 `spawn_blocking` 执行（启动探测与运行中选择目录均异步，加载中按钮禁用并显示进度，不阻塞界面），且只有扫描到 ≥1 个字库才替换当前字库（空目录/失败保留已加载字库）。`wm-cli` 的 `find_font_dir` 依次优先读取 `--font-dir`、`WM_FONT_DIR` 与 GUI 记住的 `font_dir.json`。单测：`remembered_font_dir_roundtrip_and_clear`、`loading_empty_font_dir_keeps_existing_fonts`（wm-app）。
+- **夹具回归**：`tests/fixtures/` 放置四固件 G-code（`job_grbl/marlin/kat/ebb.gcode`，取自 CLI 验证输出）与 `sample.svg` / `sample.dxf` / `sample.docx` / `sample.xlsx`（`tools/gen_fixtures.py` 生成，固定时间戳可复现）。集成测试：`wm-vector/tests/fixtures.rs`（SVG 4 笔画/3 闭合、DXF 5 实体、PDF 未支持）、`wm-doc/tests/fixtures.rs`（DOCX 红字段落 + gridSpan/vMerge 表格、XLSX 红字/数值/黑字过滤）、`wm-gcode/tests/fixtures.rs`（四固件程序头、抬落笔指令、行格式）、`wm-app/tests/fixtures.rs`（SVG/DXF → 导出 G-code → 预检 → 模拟时间线与统计一致 → EBB 方言切换）。说明：现有目录未找到真实 DOCX/XLSX/DXF/SVG 素材，样例为结构真实的最小合成文件；G-code 为真实 CLI 输出。
+- **打包与发布**：`.github/workflows/release.yml` 在推送 `v*` 标签或手动触发时，在 Windows / Ubuntu / macOS 三平台执行 `cargo build --release --all-features -p wm-cli -p wm-gui`，打包便携归档 `writing-machine-windows-x64.zip` / `writing-machine-linux-x64.tar.gz` / `writing-machine-macos-arm64.tar.gz` 并上传 artifact；标签触发时自动创建 GitHub Release。打包/本地构建/后续 MSI、deb、AppImage、dmg 扩展说明见 `docs/release.md`。该工作流尚未在 GitHub 上实际运行验证（本地无法执行 Actions）。
+- **用户手册**：`docs/user-guide.md` 覆盖字库准备、数据目录与环境变量、界面速览、设备连接、导入与排版、预检、矢量画布操作、模拟回放、导出/下发、项目文件与自动保存、快捷键、CLI 速查与常见问题。
+- **egui/eframe 升级 0.38.1（未执行）**：按计划属于独立窗口期（需先打 tag、单独分支逐项迁移 `Frame`/`CornerRadius`/`ViewportBuilder` 等 API），本轮未改动依赖版本，当前保持 eframe/egui 0.31 且全部门禁全绿，便于升级归因。
+- 验证：`cargo fmt --all`、`cargo clippy --workspace --all-targets --all-features -- -D warnings`、`cargo test --workspace --all-features`（205 项全绿）、`cargo build --workspace --all-features`；字库引导弹窗、左侧字库目录按钮未在窗口内手动点按目检（逻辑单测 + 编译覆盖）。
 
 ## 6. 剩余工作
 
 1. 实机/实串口复测 `wm send` 与 GUI 串口连接（含固件自动识别）的四固件握手（PTY 回环已通过，见 `serial-verification.md`）。
 2. PDF 导入（`wm-vector`）。
 3. 誊写模板背景图渲染。
-4. GUI 内手动冒烟 P3（保存→关闭→重新打开、杀进程后恢复提示、关闭前三选一）与 P4（3000 笔画缩放平移流畅度、回放拖动/暂停、模拟叠层）。
+4. GUI 内手动冒烟：P3（保存→关闭→重新打开、杀进程后恢复提示、关闭前三选一）、P4（3000 笔画缩放平移流畅度、回放拖动/暂停、模拟叠层）、P5（字库引导弹窗与记住路径、无字库提示）。
 5. Windows 中文环境确认系统字体加载与真实串口枚举（COM 口）。
-6. P5 收尾：按实施计划执行最终门禁、文档与发布检查。
+6. egui/eframe 0.31 → 0.38.1 升级（独立窗口期，先打 tag / 单独分支）。
+7. 系统级安装包（Windows MSI、Linux deb/AppImage、macOS app/dmg）与 release 工作流首跑验证；有授权素材后把 `tests/fixtures/` 的合成 Office/矢量样例替换为真实业务样例。

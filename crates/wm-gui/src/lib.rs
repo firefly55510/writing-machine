@@ -89,6 +89,17 @@ enum ProjectIoOutcome {
     },
 }
 
+/// 后台字库扫描结果。
+enum FontScanOutcome {
+    /// 启动探测：按候选顺序找到的首个非空字库目录（路径 + 字库集合）。
+    Startup(Option<(PathBuf, wm_app::FontLibrary)>),
+    /// 用户选择的字库目录扫描结果。
+    Picked {
+        dir: PathBuf,
+        result: std::result::Result<wm_app::FontLibrary, String>,
+    },
+}
+
 /// 用于 dirty 判定与保存基准的轻量项目快照（不含资产字节，仅含指纹）。
 #[derive(Debug, Clone, PartialEq)]
 struct LightSnapshot {
@@ -336,6 +347,14 @@ struct WmApp {
     tabs: TabState,
     selected_font: usize,
     font_fallback: bool,
+    /// 当前已加载的字库目录（对话框默认目录，P5）。
+    font_dir: Option<PathBuf>,
+    /// 字库引导弹窗是否打开（启动时未找到可用字库）。
+    font_guide_open: bool,
+    /// 字库引导弹窗中的错误提示（目录不存在 / 无 .gfont / 扫描失败）。
+    font_guide_error: Option<String>,
+    /// 在途字库扫描/加载任务（启动探测或用户选择目录，在后台线程执行）。
+    font_scan_rx: Option<tokio::sync::oneshot::Receiver<FontScanOutcome>>,
 
     firmware: Firmware,
     jog_step: f64,
@@ -412,46 +431,35 @@ impl WmApp {
                 }
             }
         }
-        let mut app = AppService::with_defaults(&defaults);
-        let mut loaded_fonts = 0usize;
+        let app = AppService::with_defaults(&defaults);
+        let project_service = ProjectService::new(ProjectService::default_data_dir());
+        // 字库目录探测顺序：WM_FONT_DIR → 已记住的路径 → 程序/工作目录候选
+        let mut font_candidates: Vec<PathBuf> = Vec::new();
+        if let Ok(dir) = std::env::var("WM_FONT_DIR") {
+            let dir = dir.trim();
+            if !dir.is_empty() {
+                font_candidates.push(PathBuf::from(dir));
+            }
+        }
+        if let Some(saved) = project_service.load_font_dir() {
+            font_candidates.push(saved);
+        }
         for dir in [
             "gcodeFonts",
             "../gcodeFonts",
             "runtime/gcodeFonts",
             "../runtime/gcodeFonts",
         ] {
-            let path = std::path::Path::new(dir);
-            if path.is_dir() {
-                if let Ok(n) = app.load_font_dir(path) {
-                    loaded_fonts = n;
-                    break;
-                }
+            font_candidates.push(PathBuf::from(dir));
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                font_candidates.push(dir.join("gcodeFonts"));
+                font_candidates.push(dir.join("../runtime/gcodeFonts"));
             }
         }
-        let mut selected_font = 0usize;
-        if let Some((i, font)) = app
-            .fonts
-            .fonts
-            .iter()
-            .enumerate()
-            .find(|(_, f)| f.has_char('中') && f.has_char('文'))
-            .or_else(|| app.fonts.fonts.iter().enumerate().next())
-        {
-            selected_font = i;
-            app.font_name = Some(font.title.clone());
-        }
         let firmware = app.workspace.profile.firmware;
-        let status = if loaded_fonts > 0 {
-            format!(
-                "就绪：已加载 {loaded_fonts} 个字库，固件 {}",
-                firmware.as_str()
-            )
-        } else {
-            format!(
-                "就绪：未找到字库目录（gcodeFonts）；固件 {}",
-                firmware.as_str()
-            )
-        };
+        let status = format!("就绪：正在加载字库…（固件 {}）", firmware.as_str());
 
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -459,6 +467,20 @@ impl WmApp {
             .build()
             .expect("创建 tokio 运行时失败");
         let worker = PreviewWorker::new(rt.handle().clone());
+        // 字库扫描与解析可能很耗时（真实字库数百 MB），放到后台线程避免阻塞 UI
+        let (font_tx, font_rx) = tokio::sync::oneshot::channel();
+        rt.spawn_blocking(move || {
+            let found = font_candidates.into_iter().find_map(|path| {
+                if !path.is_dir() {
+                    return None;
+                }
+                match wm_app::scan_font_dir(&path) {
+                    Ok(library) if !library.is_empty() => Some((path, library)),
+                    _ => None,
+                }
+            });
+            let _ = font_tx.send(FontScanOutcome::Startup(found));
+        });
         let initial_workspace = app.workspace.clone();
         let (ports_tx, ports_rx) = tokio::sync::oneshot::channel();
         rt.spawn_blocking(move || {
@@ -472,7 +494,6 @@ impl WmApp {
             .filter(|p| !p.trim().is_empty())
             .unwrap_or_default();
         let serial_baud = app.workspace.profile.baud;
-        let project_service = ProjectService::new(ProjectService::default_data_dir());
         let now = Instant::now();
         let empty_light = LightSnapshot {
             project: Project::default(),
@@ -512,8 +533,12 @@ impl WmApp {
             png_export_id: None,
             tab: Tab::Note,
             tabs: TabState::default(),
-            selected_font,
+            selected_font: 0,
             font_fallback: false,
+            font_dir: None,
+            font_guide_open: false,
+            font_guide_error: None,
+            font_scan_rx: Some(font_rx),
             firmware,
             jog_step: 1.0,
             gcode_path: "output.gcode".to_string(),
@@ -549,7 +574,7 @@ impl WmApp {
             allow_close: false,
             last_title: String::new(),
         };
-        me.refresh_preview();
+        // 首次预览等启动字库扫描完成后再提交（见 poll_font_scan），避免无字库时误报失败
         me.last_file_sig = me.tabs.file_data.as_ref().map(|d| d.len());
         me.recent = me.project_service.recent();
         // 启动恢复：在后台读取上次未正常退出留下的自动保存，成功后弹窗让用户选择
@@ -590,6 +615,206 @@ impl WmApp {
         } else {
             self.selected_font = 0;
             self.app.font_name = None;
+        }
+    }
+
+    /// 在后台扫描字库目录：成功才替换字库、记住路径并刷新预览；空目录/失败保留现有字库。
+    fn apply_font_dir(&mut self, dir: &Path) {
+        if !dir.is_dir() {
+            self.font_guide_error = Some(format!("目录不存在：{}", dir.display()));
+            self.font_guide_open = true;
+            return;
+        }
+        if self.font_scan_rx.is_some() {
+            self.status = "正在加载字库，请稍候…".into();
+            return;
+        }
+        let dir = dir.to_path_buf();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.font_scan_rx = Some(rx);
+        self.font_guide_error = None;
+        self.status = format!("正在扫描字库目录：{}…", dir.display());
+        self.rt.spawn_blocking(move || {
+            let result = wm_app::scan_font_dir(&dir).map_err(|e| e.to_string());
+            let _ = tx.send(FontScanOutcome::Picked { dir, result });
+        });
+    }
+
+    /// 取回后台字库扫描结果（启动探测 / 用户选择目录）。
+    fn poll_font_scan(&mut self) {
+        let polled = match self.font_scan_rx.as_mut() {
+            None => return,
+            Some(rx) => match rx.try_recv() {
+                Ok(outcome) => Ok(Some(outcome)),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => Ok(None),
+                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => Err(()),
+            },
+        };
+        match polled {
+            Ok(None) => {}
+            Ok(Some(outcome)) => {
+                self.font_scan_rx = None;
+                match outcome {
+                    FontScanOutcome::Startup(found) => self.finish_startup_fonts(found),
+                    FontScanOutcome::Picked { dir, result } => {
+                        self.finish_picked_font_dir(dir, result)
+                    }
+                }
+            }
+            Err(()) => {
+                self.font_scan_rx = None;
+                let msg = "字库扫描任务异常结束".to_string();
+                self.push_log(format!("[字库] {msg}"));
+                self.font_guide_error = Some(msg);
+                if self.app.fonts.is_empty() {
+                    self.font_guide_open = true;
+                }
+                self.status = "加载字库失败：后台扫描任务异常结束".into();
+                self.refresh_preview();
+            }
+        }
+    }
+
+    fn finish_startup_fonts(&mut self, found: Option<(PathBuf, wm_app::FontLibrary)>) {
+        match found {
+            Some((path, library)) => {
+                let n = library.len();
+                self.app.set_fonts(library);
+                self.font_dir = Some(path.clone());
+                self.font_guide_error = None;
+                self.font_guide_open = false;
+                self.select_default_font();
+                self.status = format!("就绪：已加载 {n} 个字库，固件 {}", self.firmware.as_str());
+                self.push_log(format!("[字库] 已加载 {n} 个字库（{}）", path.display()));
+            }
+            None => {
+                self.font_guide_open = true;
+                self.status = format!(
+                    "就绪：未找到字库目录（gcodeFonts）——请点击「选择字库目录…」指定；固件 {}",
+                    self.firmware.as_str()
+                );
+            }
+        }
+        self.validation_dirty = true;
+        self.refresh_preview();
+    }
+
+    fn finish_picked_font_dir(
+        &mut self,
+        dir: PathBuf,
+        result: std::result::Result<wm_app::FontLibrary, String>,
+    ) {
+        match result {
+            Ok(library) => {
+                let n = library.len();
+                if n == 0 {
+                    // 保留当前已加载的字库，只向用户提示该目录不可用
+                    let msg = format!("该目录中没有可用的 .gfont 字库：{}", dir.display());
+                    self.font_guide_error = Some(msg.clone());
+                    self.font_guide_open = true;
+                    self.status = msg;
+                    return;
+                }
+                self.app.set_fonts(library);
+                self.font_dir = Some(dir.clone());
+                self.font_guide_error = None;
+                self.font_guide_open = false;
+                if let Err(e) = self.project_service.save_font_dir(&dir) {
+                    self.push_log(format!("[字库] 记住字库目录失败：{e}"));
+                }
+                self.select_default_font();
+                self.status = format!("已加载 {n} 个字库：{}", dir.display());
+                self.push_log(format!("[字库] 已加载 {n} 个字库（{}）", dir.display()));
+                self.validation_dirty = true;
+                self.refresh_preview();
+            }
+            Err(e) => {
+                self.font_guide_error = Some(format!("加载字库目录失败：{e}"));
+                self.font_guide_open = true;
+                self.status = format!("加载字库目录失败：{e}");
+            }
+        }
+    }
+
+    /// 用原生对话框选择 gcodeFonts 目录（启动引导或左侧「字库目录…」按钮）。
+    fn pick_font_dir(&mut self) {
+        if self.font_scan_rx.is_some() {
+            self.status = "正在加载字库，请稍候…".into();
+            return;
+        }
+        let mut dialog = rfd::FileDialog::new().set_title("选择 gcodeFonts 字库目录");
+        if let Some(dir) = self.font_dir.clone().filter(|p| p.is_dir()) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(dir) = dialog.pick_folder() {
+            self.apply_font_dir(&dir);
+        }
+    }
+
+    /// 启动引导弹窗：未找到可用字库时说明授权与查找顺序，并引导选择目录。
+    fn font_guide_modal(&mut self, ctx: &egui::Context) {
+        if !self.font_guide_open {
+            return;
+        }
+        let mut pick = false;
+        let mut later = false;
+        let scanning = self.font_scan_rx.is_some();
+        egui::Window::new("字库目录引导")
+            .collapsible(false)
+            .resizable(false)
+            .default_width(460.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new("未找到可用字库（gcodeFonts）")
+                        .strong()
+                        .color(WARN),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    "文字 / 字库 / 格子 / 表格排版需要 .gfont 字库文件。字库不随本软件分发，请从合法授权来源获取。",
+                );
+                ui.label(
+                    "选择包含 .gfont 文件的 gcodeFonts 目录后，软件会立即加载字库并记住该路径，下次启动自动使用。",
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "查找顺序：环境变量 WM_FONT_DIR → 已记住的路径 → 程序目录 / 工作目录下的 gcodeFonts",
+                    )
+                    .small()
+                    .weak(),
+                );
+                if scanning {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(egui::RichText::new("正在扫描并加载字库，请稍候…").color(ACCENT));
+                    });
+                } else if let Some(err) = &self.font_guide_error {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(err).color(DANGER));
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!scanning, egui::Button::new("选择 gcodeFonts 目录…"))
+                        .clicked()
+                    {
+                        pick = true;
+                    }
+                    if ui.button("稍后再说").clicked() {
+                        later = true;
+                    }
+                });
+            });
+        if pick {
+            self.pick_font_dir();
+        }
+        if later {
+            self.font_guide_open = false;
+            self.font_guide_error = None;
         }
     }
 
@@ -2147,6 +2372,7 @@ impl eframe::App for WmApp {
         self.poll_worker();
         self.poll_serial_ports();
         self.poll_project_io(ctx);
+        self.poll_font_scan();
         self.handle_close_request(ctx);
         self.handle_shortcuts(ctx);
         if self.validation_dirty || self.validation_workspace != self.app.workspace {
@@ -2159,6 +2385,7 @@ impl eframe::App for WmApp {
             || self.worker.has_in_flight()
             || self.serial_ports_rx.is_some()
             || self.project_io_rx.is_some()
+            || self.font_scan_rx.is_some()
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -2579,6 +2806,42 @@ impl eframe::App for WmApp {
                     );
                     ui.add_space(4.0);
                     self.select_font_from_combo(ui);
+                    ui.horizontal(|ui| {
+                        let font_loading = self.font_scan_rx.is_some();
+                        if ui
+                            .add_enabled(!font_loading, egui::Button::new("字库目录…").small())
+                            .on_hover_text(
+                                "选择包含 .gfont 文件的 gcodeFonts 目录（会记住路径，下次启动自动加载）",
+                            )
+                            .clicked()
+                        {
+                            self.pick_font_dir();
+                        }
+                        if font_loading {
+                            ui.spinner();
+                            ui.label(egui::RichText::new("正在加载字库…").small().weak());
+                        } else if let Some(dir) = &self.font_dir {
+                            ui.label(
+                                egui::RichText::new(
+                                    dir.file_name()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or("字库"),
+                                )
+                                .small()
+                                .weak(),
+                            )
+                            .on_hover_text(dir.display().to_string());
+                        }
+                    });
+                    if self.font_scan_rx.is_none() && self.app.fonts.fonts.is_empty() {
+                        ui.colored_label(
+                            WARN,
+                            "未加载字库：文字/字库/格子/表格排版需要 .gfont 字库文件",
+                        );
+                        if ui.button("选择 gcodeFonts 目录…").clicked() {
+                            self.pick_font_dir();
+                        }
+                    }
                     ui.checkbox(&mut self.font_fallback, "字库回退（逐字找可用字库）");
                     ui.separator();
                     let file_loaded = tabs::params_ui(self.tab, &mut self.tabs, ui);
@@ -2808,6 +3071,7 @@ impl eframe::App for WmApp {
         // 项目状态：dirty 判定、自动保存、标题栏、启动恢复与关闭前确认弹窗
         self.tick_project(ctx);
         self.recovery_modal(ctx);
+        self.font_guide_modal(ctx);
         self.confirm_action_modal(ctx);
     }
 }

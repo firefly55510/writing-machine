@@ -43,7 +43,7 @@ use wm_core::{
     AppSettings, Artwork, Error, LayoutParams, MachineProfile, ProcessContext, Result, SourceInput,
     TextParams,
 };
-use wm_font::FontLibrary;
+pub use wm_font::FontLibrary;
 use wm_gcode::{dialect_for, emit_program, plan, DialectConfig, PlanOptions};
 use wm_machine::event::EventSink;
 use wm_machine::transport::Transport;
@@ -80,6 +80,12 @@ impl Workspace {
             self.settings.end_gcode.clone(),
         )
     }
+}
+
+/// 仅扫描字库目录并返回字库集合，不修改任何会话状态（供后台任务预扫描使用）。
+pub fn scan_font_dir(dir: &Path) -> Result<FontLibrary> {
+    let (library, _report) = FontLibrary::scan_dir_reporting(dir)?;
+    Ok(library)
 }
 
 /// 会话状态。
@@ -142,10 +148,15 @@ impl AppService {
     }
 
     /// 扫描目录加载全部 `.gfont` 字库，返回成功数量；损坏文件被跳过。
+    ///
+    /// 目录中没有任何可用字库（返回 0）时保留当前已加载的字库，避免误选空目录把
+    /// 会话字库清空；需要后台预扫描时可用 [`scan_font_dir`]。
     pub fn load_font_dir(&mut self, dir: &Path) -> Result<usize> {
-        let (library, _report) = FontLibrary::scan_dir_reporting(dir)?;
+        let library = scan_font_dir(dir)?;
         let n = library.len();
-        self.fonts = Arc::new(library);
+        if n > 0 {
+            self.fonts = Arc::new(library);
+        }
         Ok(n)
     }
 
@@ -710,6 +721,20 @@ mod tests {
         let outcome = app.send_last_job().await.unwrap();
         assert_eq!(outcome, JobOutcome::Cancelled);
         assert_eq!(app.state, SessionState::Idle);
+    }
+
+    #[test]
+    fn loading_empty_font_dir_keeps_existing_fonts() {
+        let mut app = app();
+        let before = app.fonts.clone();
+        let dir = std::env::temp_dir().join(format!("wm-empty-fonts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("创建空目录");
+        let n = app.load_font_dir(&dir).expect("扫描空目录");
+        assert_eq!(n, 0);
+        assert!(Arc::ptr_eq(&before, &app.fonts), "空目录不应替换已加载字库");
+        assert_eq!(app.fonts.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

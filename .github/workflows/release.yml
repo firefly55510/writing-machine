@@ -1,0 +1,96 @@
+name: Release
+
+# 触发方式：推送版本标签（v*，如 v0.1.0）或在 Actions 页面手动运行（仅产出 artifact，不创建 Release）。
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.archive }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            archive: writing-machine-windows-x64.zip
+          - os: ubuntu-latest
+            archive: writing-machine-linux-x64.tar.gz
+          - os: macos-latest
+            archive: writing-machine-macos-arm64.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libudev-dev libxkbcommon-dev
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+
+      - name: Build release binaries
+        run: cargo build --release --all-features -p wm-cli -p wm-gui
+
+      - name: Package portable archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/wm.exe dist/
+          Copy-Item target/release/wm-gui.exe dist/
+          Copy-Item README.md, LICENSE, docs/user-guide.md, docs/release.md dist/
+          New-Item -ItemType Directory -Force dist/docs | Out-Null
+          Move-Item dist/user-guide.md, dist/release.md dist/docs/
+          Compress-Archive -Path dist/* -DestinationPath "${{ matrix.archive }}"
+
+      - name: Package portable archive (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p dist/docs
+          cp target/release/wm target/release/wm-gui README.md LICENSE dist/
+          cp docs/user-guide.md docs/release.md dist/docs/
+          tar -czf "${{ matrix.archive }}" -C dist .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.archive }}
+          path: ${{ matrix.archive }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          files: dist/*
+          generate_release_notes: true

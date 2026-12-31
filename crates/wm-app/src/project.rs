@@ -39,6 +39,8 @@ pub const PROJECT_EXTENSION: &str = "wmp";
 pub const AUTOSAVE_FILE: &str = "autosave.wmp";
 /// 最近打开列表上限。
 pub const RECENT_LIMIT: usize = 10;
+/// 记住的字库目录在数据目录下的文件名（不含扩展名，JsonStore 写入 `font_dir.json`）。
+const FONT_DIR_FILE: &str = "font_dir";
 /// `project.json` 在 zip 容器中的条目名。
 const MANIFEST_ENTRY: &str = "project.json";
 /// 项目清单大小上限（防恶意 `.wmp` 用超大/高压缩比条目耗尽内存）。
@@ -664,9 +666,29 @@ impl ProjectService {
         Ok(loaded)
     }
 
-    /// 清除自动保存文件（正常退出 / 已保存 / 用户选择丢弃）。
+    /// 清空自动保存。
     pub fn clear_autosave(&self) {
         let _ = std::fs::remove_file(self.autosave_path());
+    }
+
+    /// 记住的字库目录（`font_dir.json`）；未记住或内容为空返回 `None`。
+    pub fn load_font_dir(&self) -> Option<PathBuf> {
+        let stored: Option<String> = self.recent_store().load(FONT_DIR_FILE).ok().flatten();
+        stored
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    }
+
+    /// 记住字库目录（下次启动优先探测）。
+    pub fn save_font_dir(&self, dir: &Path) -> Result<()> {
+        self.recent_store()
+            .save(FONT_DIR_FILE, &dir.to_string_lossy().into_owned())
+    }
+
+    /// 清除记住的字库目录。
+    pub fn clear_font_dir(&self) {
+        let _ = std::fs::remove_file(self.data_dir.join(format!("{FONT_DIR_FILE}.json")));
     }
 
     /// 最近打开列表：剔除已失效路径、去重、最多 [`RECENT_LIMIT`] 条。
@@ -1139,6 +1161,32 @@ mod tests {
         let stored: Vec<String> = JsonStore::new(&data).load("recent").unwrap().unwrap();
         assert_eq!(stored.len(), recent.len());
         assert!(!stored.iter().any(|s| s.ends_with("项目5.wmp")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remembered_font_dir_roundtrip_and_clear() {
+        let dir = temp_dir("fontdir");
+        let data = dir.join("data");
+        let service = ProjectService::new(&data);
+        assert_eq!(service.load_font_dir(), None);
+
+        let fonts = dir.join("gcodeFonts");
+        std::fs::create_dir_all(&fonts).unwrap();
+        service.save_font_dir(&fonts).unwrap();
+        assert_eq!(service.load_font_dir().as_deref(), Some(fonts.as_path()));
+        assert!(data.join("font_dir.json").is_file());
+
+        // 空字符串视为未记住
+        JsonStore::new(&data)
+            .save(FONT_DIR_FILE, &"   ".to_string())
+            .unwrap();
+        assert_eq!(service.load_font_dir(), None);
+
+        service.save_font_dir(&fonts).unwrap();
+        service.clear_font_dir();
+        assert_eq!(service.load_font_dir(), None);
+        assert!(!data.join("font_dir.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
